@@ -1,0 +1,31 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# Project scratch: tests, spikes and agents write only here
+.tmp/
+
+# Model caches and user data must never be committed
+models/
+*.onnx
+*.bin
+/MeetMerge/
+*.db
+*.db-wal
+*.db-shm
+*.flac
+!src/meetmerge/transcription/assets/sample.flac
+*.wav
+*.log
+gpu-results/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db

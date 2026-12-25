@@ -1,0 +1,53 @@
+[project]
+name = "meetmerge"
+version = "0.2.0"
+description = "Records meetings from the PC's own audio, transcribes them locally or on a remote GPU, and serves them to AI assistants over MCP."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+# Every version below was installed and imported on this PC (Windows 11, Python 3.12.0) on 2026-12-25.
+dependencies = [
+    "PySide6==6.12.1",            # UI, tray, QtMultimedia playback
+    "PyAudioWPatch==0.2.12.9",    # WASAPI loopback + mic capture
+    "pycaw==20260927",            # default-device id polling (Core Audio)
+    "comtypes==1.5.1",
+    "soundfile==0.14.0",          # WAV journal + FLAC (bundles libsndfile, no ffmpeg)
+    "soxr==1.2.0",                # streaming resampler
+    "numpy==2.5.5",
+    "faster-whisper==1.2.1",      # local transcription
+    "ctranslate2==4.9.5",
+    "onnxruntime==1.32.0",
+    "sherpa-onnx==2.0.4",         # speaker separation, token-free models
+    "mcp==2.4.1",                 # MCP SDK v2 (MCPServer, not FastMCP)
+    "uvicorn==0.58.0",
+    "starlette==1.11.2",
+    "httpx==0.29.0",
+    "keyring==25.7.0",            # Windows Credential Manager
+    "tomlkit==0.15.3",            # settings.toml, keeps comments
+    "psutil==7.2.2",
+]
+
+[project.scripts]
+meetmerge = "meetmerge.app.main:main"
+meetmerge-mcp = "meetmerge.connector.server:main"
+
+[project.gui-scripts]
+meetmerge-gui = "meetmerge.app.main:main"
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "pytest-qt==4.5.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "hardware: needs a real audio device (not run by default)",
+    "network: needs internet (not run by default)",
+    "slow: downloads or runs a real model (not run by default)",
+]
