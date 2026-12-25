@@ -85,6 +85,7 @@ class MeetingDetail:
     speakers: tuple[Speaker, ...]  # speakers of the current transcript
     language: str | None
     events: tuple[MeetingEvent, ...]
+    echo_lines: int = 0  # microphone lines left out of the current transcript because they repeated the meeting sound (SP-6)
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,7 +93,7 @@ class MeetingEvent:
     """Something that happened during the recording (REC-6): device change, pause, gap, disk stop."""
 
     t_ms: int
-    kind: str  # 'device_changed' | 'paused' | 'resumed' | 'gap_filled' | 'drift_trim' | 'stream_lost' | 'disk_stop' | 'recovered'
+    kind: str  # 'device_changed' | 'paused' | 'resumed' | 'gap_filled' | 'drift_trim' | 'stream_lost' | 'disk_stop' | 'recovered' | 'slept' | 'silent_stream' | 'title_changed'
     stream: StreamKind | None = None
     detail: dict[str, Any] = field(default_factory=dict)
 

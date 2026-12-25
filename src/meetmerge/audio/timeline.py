@@ -81,10 +81,11 @@ class TimelineClock:
             return
         self._frozen = self.now_s() if position_s is None else max(0.0, position_s)
 
-    def resume(self) -> None:
+    def resume(self, at: float | None = None) -> None:
+        """Go on from the frozen position. `at`: the monotonic moment that position belongs to (default: now)."""
         if self._frozen is None:
             return
-        self._origin = self._clock() - self._frozen
+        self._origin = (self._clock() if at is None else at) - self._frozen
         self._frozen = None
 
 

@@ -335,7 +335,9 @@ On a change or a dead stream: close the source, create a **new** PyAudio instanc
 | Topic | Behaviour |
 |---|---|
 | Pause (REC-7) | Both streams are padded to the same frame, the clock stops, nothing is written. Resume continues the same files. Events `paused` / `resumed`. The capture streams stay open so resume is instant. |
-| Silence warning (REC-9, D-9) | Per stream, if enabled: peak below `silence_threshold_db` for `silence_warn_seconds` sends `SilenceWarning(active=True)`; the first sound sends `active=False`. |
+| Silence warning (REC-9, D-9) | Per stream, if enabled: peak below `silence_threshold_db` for `silence_warn_seconds` sends `SilenceWarning(active=True)`; the first sound sends `active=False`. With the microphone warning off, one case is still sent, once: a microphone that has given no sound at all since the start. A stream without any sound in the whole recording gives the event `silent_stream`; the meeting page shows it. |
+| Another device for calls | Windows has a second default device for calls. When a stream follows the Windows default and the call device is another one, `CallDevice` is sent (banner and one tray message). A device chosen in the settings is not questioned. |
+| Sleep | When nothing ran and no audio arrived for 10 s or more, the PC was asleep. That time is left out of both files, the clock goes on where it stood, event `slept` (seconds) is logged and `PcSlept` is sent. A slow disk alone is not taken for sleep, because audio keeps arriving. |
 | Disk (REC-10) | Before start: the app compares free space with `storage.disk_warn_gb` and warns (owner D). The recorder refuses to start below `disk_stop_mb`. While recording it checks every 10 s; below the limit it stops safely (`stop_reason: "disk_full"`), keeps the files and sends `DiskLow(will_stop=True)`. |
 | Keep awake (REC-14) | `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` on the writer thread while recording; cleared at stop. The display may still switch off. |
 | Forgotten recording | Stops by itself after `recording.max_hours` (default 12). |
@@ -946,7 +948,7 @@ Names, arguments and results are fixed in `contracts/connector.py` (`MCP_TOOLS` 
 | `get_summaries` | `meeting_id` | `{summaries: [SummaryJson]}` | no |
 | `save_summary` | `meeting_id, content, template="", author=""` | `{summary_id, created_at}` | yes |
 | `rename_speaker` | `meeting_id, speaker, new_name` | `{speaker: SpeakerJson, lines_changed}` | yes |
-| `update_meeting` | `meeting_id, title=None, tags=None, notes=None` | `MeetingJson` | yes |
+| `update_meeting` | `meeting_id, title=None, tags=None, notes=None`. Tags and notes are added to the old ones; a replaced title is kept in the event `title_changed`, and the meeting page offers to put it back | `MeetingJson` | yes |
 | `list_templates` | - | `{templates: [TemplateJson]}` | no |
 | `get_template` | `slug=""` | `TemplateJson` with `body` | no |
 | `search` | `query` | `{results: [{id, title, url}]}` | no |
@@ -994,7 +996,7 @@ Export (ST-6): Markdown (title, facts, summaries, transcript), plain text (trans
 
 ### 10.7 Built-in template
 
-One built-in template, slug `default` (SUM-1, SUM-3). Sections: Overview; Questions asked; Requirements; Decisions; Action items; Open points; Passages to check in the audio. Style rules in the template: plain natural language, no filler, every fact with a time citation `[H:MM:SS]`, use speaker names as given, write "not stated" when something is missing, do not invent. Owner C writes the final text; the UI designer reviews the wording.
+One built-in template, slug `default` (SUM-1, SUM-3). Sections: Overview; Questions asked; Requirements; Important discussion; Decisions; Action items; Open points; Passages to check in the audio. Style rules in the template: plain natural language, no filler, every fact with a time citation `[H:MM:SS]`, use speaker names as given, write "not stated" when something is missing, do not invent. The user's own notes are used too: Copy for AI puts them in front of the transcript, an assistant reads them with `get_meeting`. When a new version changes the built-in text, a stored template that still has the old text is updated; one the user edited is left alone.
 
 ---
 
@@ -1170,9 +1172,9 @@ All tests run with `uv run pytest`, with no GPU, no network and no audio device 
 | R-2 | ChatGPT web cannot send a token (section 14, point 2). | Supervisor decision. |
 | R-3 | Remote job: proven once, on 25 December 2026, with a Colab T4 and 29.8 minutes of synthetic speech (one stream): 1413 s in total, of which 1075 s job time (about 646 s Whisper large-v3, 393 s speaker separation on the CPU). Word errors 0.4 %, 1.7 % of the words with the wrong speaker, nearly all of them the first word after a speaker change. Open: an L4 has never been free; real speech; a meeting longer than about 95 minutes would pass the 60-minute limit on a T4. | Upload in parts and the pip package `nvidia-cublas-cu12` are needed on Colab; both are in place. Meetings longer than 45 minutes are now split (section 9.5); proven on 25 December 2026 with the same clip as two T4 jobs: 1450 s in total (1413 s as one job), 1 word of 3528 missing, both speakers with the same name in both parts, 1.3 % of the words with the wrong speaker (always a lone "Yes," right after a speaker change). |
 | R-4 | Cancelling a remote job: ending `wsl.exe` from Windows may not reach gpu-job, and a GPU could stay on. The preset's `cancel_command` is untested. | Test with a real job. Until then the UI should say that a cancelled remote job may run to its end. gpu-job also switches off forgotten machines at its next start. |
-| R-5 | The default microphone on this PC currently gives pure silence (muted headset). The owner may record meetings with an empty "Me" stream and not notice, because the microphone silence warning is off by default (D-9). | Show the microphone meter clearly in the recording panel; consider a one-time hint when the microphone was silent for a whole meeting. |
+| R-5 | The default microphone on this PC currently gives pure silence (muted headset). The owner may record meetings with an empty "Me" stream and not notice, because the microphone silence warning is off by default (D-9). | Done in 0.3.0: one warning when the microphone has given no sound since the start, and a note on the meeting page afterwards. |
 | R-6 | The app's own keep-alive silence, or its test tone, is not in the recording as sound, but **anything else the PC plays is**: notification sounds, music. | Tell the user in the first-run text. |
-| R-7 | On loudspeakers the microphone also hears the other people, so their words appear twice (SP-6 is "should"). | Later feature. Until then the transcript of a loudspeaker meeting has duplicates under "Me". |
+| R-7 | On loudspeakers the microphone also hears the other people, so their words appear twice (SP-6 is "should"). | Done in 0.3.0 (`remove_echo` in `transcription/job_script.py`): words of the microphone that repeat the meeting sound within 1 s, three or more in a row, are left out; when in doubt a word is kept. Tested with computer-made echo only, not with real loudspeakers. |
 | R-8 | Whisper invents text on silent or noisy audio. | `vad_filter` on; fully silent streams are skipped; "doubtful passages" section in the template. |
 | R-9 | Two apps writing one SQLite file on a network or cloud-synced folder can corrupt it. | Settings text: the data folder must be on a local disk, not in OneDrive or on a network share. |
 | R-10 | PySide6 with all add-ons is a large install (about 600 MB). | Accepted for version 1. Later: `PySide6-Essentials` plus only the multimedia add-on. |

@@ -435,9 +435,13 @@ class SqliteRepository:
     def get_meeting(self, meeting_id: int) -> MeetingDetail:
         row = self._meeting_row(meeting_id)
         extra = self._read(
-            "SELECT m.notes, t.language FROM meetings m LEFT JOIN transcripts t ON t.meeting_id = m.id AND t.is_current = 1 WHERE m.id = ?",
+            "SELECT m.notes, t.language, t.stats FROM meetings m LEFT JOIN transcripts t ON t.meeting_id = m.id AND t.is_current = 1 WHERE m.id = ?",
             (meeting_id,),
         )[0]
+        try:
+            echo_lines = int((json.loads(extra["stats"]) if extra["stats"] else {}).get("echo_lines") or 0)
+        except (ValueError, TypeError, AttributeError):
+            echo_lines = 0
         events = []
         for e in self._read("SELECT t_ms, kind, stream, detail FROM meeting_events WHERE meeting_id = ? ORDER BY t_ms, id", (meeting_id,)):
             try:
@@ -455,6 +459,7 @@ class SqliteRepository:
             speakers=tuple(self.list_speakers(meeting_id)),
             language=extra["language"],
             events=tuple(events),
+            echo_lines=echo_lines,
         )
 
     def update_meeting(

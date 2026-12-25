@@ -306,6 +306,10 @@ class TrayController(QObject):
             else:
                 key = "REC_WARN_MIC_ONLY_LOST" if payload.stream == StreamKind.MIC else "REC_WARN_SPK_ONLY_LOST"
                 self.notify(t(key), warn=True)
+        elif kind == "call_device":
+            self.notify(t("TRAY_MSG_CALL_DEVICE", stream=stream_word(payload.stream).lower(), device=payload.call_name), warn=True)
+        elif kind == "slept":
+            self.notify(t("TRAY_MSG_SLEPT", duration=fmt.duration_words(payload.seconds)), warn=True, always=True)
         elif kind == "disk_low":
             self.notify(t("DISK_REC_LOW", free=fmt.size(payload.free_bytes)), warn=True)
         elif kind == "disk_stop":

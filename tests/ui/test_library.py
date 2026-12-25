@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import pytest
+from PySide6.QtWidgets import QPushButton
 
 import mr_fakes as fk
-from meetmerge.contracts.types import JobStage, JobState
+from meetmerge.contracts.types import JobStage, JobState, MeetingEvent, StreamKind
 from meetmerge.ui import status
 from meetmerge.ui.texts import t
+from meetmerge.ui.transcript_view import event_text
 
 
 def open_meeting(app, pump, mid):
@@ -112,3 +114,40 @@ def test_first_run_saves_the_choices(app, env, pump):
     assert env.recorder.tones and env.run_key.values
     assert app.first_run is None
     assert (t("FIRST_TRAY_HINT"), "popup") in app.tray.messages
+
+
+def banner(app, key):
+    return next((b for b in app.window.page.banners if b.key == key), None)
+
+
+def test_meeting_page_says_what_is_missing_from_a_recording(app, env, pump):
+    mid = fk.add_meeting(env.repo, "Weekly", transcript=True)
+    env.repo.add_events(mid, [
+        MeetingEvent(65_000, "slept", None, {"seconds": 1800}),
+        MeetingEvent(90_000, "silent_stream", StreamKind.MIC, {"had_device": True}),
+        MeetingEvent(90_000, "silent_stream", StreamKind.SYSTEM, {"had_device": True}),
+    ])
+    open_meeting(app, pump, mid)
+    assert "30 minutes" in banner(app, "slept").text()
+    assert banner(app, "silent_mic").text() == t("MTG_BANNER_SILENT_MIC")
+    assert banner(app, "silent_spk").text() == t("MTG_BANNER_SILENT_SPK")
+
+
+@pytest.mark.parametrize("answer", ["MTG_BTN_TITLE_BACK", "MTG_BTN_TITLE_KEEP"])
+def test_a_title_changed_by_an_assistant_can_be_put_back_or_kept(app, env, pump, answer):
+    mid = fk.add_meeting(env.repo, "My title")
+    env.repo.add_events(mid, [MeetingEvent(0, "title_changed", None, {"old": "My title", "new": "Better title"})])
+    env.repo.update_meeting(mid, title="Better title")
+    open_meeting(app, pump, mid)
+    b = banner(app, "title")
+    assert "My title" in b.text()
+    next(x for x in b.findChildren(QPushButton) if x.text() == t(answer)).click()
+    pump()
+    open_meeting(app, pump, mid)
+    assert env.repo.get_meeting(mid).row.title == ("My title" if answer.endswith("BACK") else "Better title")
+    assert banner(app, "title") is None
+
+
+def test_device_change_and_sleep_are_named_in_the_transcript():
+    assert event_text(MeetingEvent(0, "device_changed", StreamKind.SYSTEM, {"old": "A", "new": "Headset"})) == t("EVT_DEVICE_CHANGED", stream=t("REC_LBL_SPEAKER"), device="Headset")
+    assert "30 minutes" in event_text(MeetingEvent(0, "slept", None, {"seconds": 1800}))

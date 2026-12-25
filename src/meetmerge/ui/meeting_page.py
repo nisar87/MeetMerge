@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..app import bridge
-from ..contracts.types import AudioState, JobInfo, JobState, MeetingDetail, MeetingStatus, SegmentRow, SPEAKER_ME
+from ..contracts.types import SPEAKER_ME, AudioState, JobInfo, JobState, MeetingDetail, MeetingEvent, MeetingStatus, SegmentRow, StreamKind
 from . import dialogs, fmt, icons, status
 from .actions import EXPORT_FORMATS, MeetingActions
 from .context import UiContext
@@ -538,6 +538,23 @@ class MeetingPage(QWidget):
         for ev in d.events:
             if ev.kind == "disk_stop":
                 out.append(("disk_stop", "warn", t("MTG_BANNER_DISK_STOP", time=fmt.clock(ev.t_ms)), []))
+            elif ev.kind == "slept":
+                out.append(("slept", "warn", t("MTG_BANNER_SLEPT", duration=fmt.duration_words((ev.detail or {}).get("seconds") or 0), time=fmt.clock(ev.t_ms)), []))
+            elif ev.kind == "silent_stream":
+                if ev.stream == StreamKind.SYSTEM:
+                    out.append(("silent_spk", "warn", t("MTG_BANNER_SILENT_SPK"), [(t("REC_WARN_SILENT_BTN"), lambda: self._ctx.show_settings.emit("audio"))]))
+                elif (ev.detail or {}).get("had_device", True):
+                    out.append(("silent_mic", "warn", t("MTG_BANNER_SILENT_MIC"), [(t("REC_WARN_SILENT_BTN"), lambda: self._ctx.show_settings.emit("audio"))]))
+                else:
+                    out.append(("no_mic", "info", t("MTG_BANNER_NO_MIC"), []))
+        if d.echo_lines:
+            out.append(("echo", "info", t("MTG_BANNER_ECHO", n=d.echo_lines), []))
+        renamed = next((e for e in reversed(d.events) if e.kind == "title_changed"), None)
+        if renamed is not None:
+            before, after = str(renamed.detail.get("old") or ""), str(renamed.detail.get("new") or "")
+            if before and before != after and after == row.title:
+                out.append(("title", "info", t("MTG_BANNER_TITLE", old=before),
+                            [(t("MTG_BTN_TITLE_BACK"), lambda: self._answer_title(before)), (t("MTG_BTN_TITLE_KEEP"), lambda: self._answer_title(after))]))
         if row.was_recovered:
             ev = next((e for e in d.events if e.kind == "recovered"), None)
             lost = (ev.detail or {}).get("lost_seconds") if ev else None
@@ -552,6 +569,17 @@ class MeetingPage(QWidget):
         elif row.audio_state == AudioState.MISSING:
             out.append(("audio_missing", "warn", t("MTG_BANNER_AUDIO_MISSING"), []))
         return out
+
+    def _answer_title(self, title: str) -> None:
+        """The user keeps the assistant's title or puts the old one back. Both answers end the question."""
+        repo, mid = self._ctx.repo, self.detail.row.id
+        try:
+            repo.update_meeting(mid, title=title)
+            repo.add_events(mid, [MeetingEvent(t_ms=0, kind="title_changed", detail={"old": title, "new": title})])
+        except Exception as e:  # noqa: BLE001
+            log.warning("title not saved: %r", e)
+            self._ctx.message.emit(t("ERR_DB_LOCKED"))
+        self._ctx.changed()
 
     def _show_banners(self) -> None:
         specs = self._banner_specs()

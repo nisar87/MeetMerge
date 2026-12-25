@@ -287,3 +287,9 @@ def test_real_models_recognise_the_same_people_in_both_parts(fake, paths, tmp_pa
     main = {who: max(c, key=c.get) for who, c in names.items()}
     assert set(main) == {"A", "B", "C"} and len(set(main.values())) == 3 and len(result.speakers) == 3, names
     assert all(c[main[who]] >= 0.85 * sum(c.values()) for who, c in names.items()), names
+
+
+def test_echo_lines_of_all_parts_are_added_up():
+    r = merge([part([(0, "S1", "x")], None, echo_lines=2), part([(0, "S1", "y")], None), part([(0, "S1", "z")], None, echo_lines=3)])
+    assert r.stats["echo_lines"] == 5
+    assert "echo_lines" not in merge([part([(0, "S1", "x")], None)] * 2).stats

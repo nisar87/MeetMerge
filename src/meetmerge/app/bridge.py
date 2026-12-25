@@ -19,10 +19,12 @@ from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal, 
 
 from ..contracts.jobs import JobChanged, JobQueueControl
 from ..contracts.recorder import (
+    CallDevice,
     DeviceChanged,
     DeviceList,
     DiskLow,
     Levels,
+    PcSlept,
     RecorderControl,
     RecorderErrorCode,
     RecorderProblem,
@@ -134,6 +136,7 @@ class RecorderModel(QObject):
         self.error_while_recording = False
         self.device_notice: tuple[StreamKind, str] | None = None  # info banner for 15 s
         self.lost_streams: set[StreamKind] = set()
+        self.call_devices: dict[StreamKind, tuple[str, str]] = {}  # stream -> (recorded device, Windows device for calls)
         self.paused_long = False
         self.device_names: dict[StreamKind, str] = {}
         self.devices: DeviceList | None = None
@@ -261,6 +264,17 @@ class RecorderModel(QObject):
                 self.lost_streams.add(ev.stream)
             self.notice.emit("device", ev)
             self.changed.emit()
+        elif isinstance(ev, CallDevice):
+            first = not self.call_devices
+            if ev.call_name:
+                self.call_devices[ev.stream] = (ev.recorded_name, ev.call_name)
+                if first:  # often both streams differ: one tray message is enough
+                    self.notice.emit("call_device", ev)
+            else:
+                self.call_devices.pop(ev.stream, None)
+            self.changed.emit()
+        elif isinstance(ev, PcSlept):
+            self.notice.emit("slept", ev)
         elif isinstance(ev, DiskLow):
             first = self.disk_low_bytes is None
             self.disk_low_bytes = ev.free_bytes
@@ -322,6 +336,7 @@ class RecorderModel(QObject):
             self.disk_low_bytes = None
             self.device_notice = None
             self.lost_streams.clear()
+            self.call_devices.clear()
             self.meeting_uid = None
         self._apply_preview()
         self.changed.emit()

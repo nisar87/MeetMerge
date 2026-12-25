@@ -117,7 +117,7 @@ The app must work with **both Claude and ChatGPT**, and with other assistants, t
 |---|---|---|
 | AI-1 | M | **MCP server, local (stdio).** For Claude Desktop, Claude Code and any other MCP client that launches a local program. |
 | AI-2 | M | **MCP server, HTTP.** For ChatGPT and other clients that connect to a URL. It listens on localhost by default, on a configurable port, and requires a secret token. Exposing it to the internet (needed for ChatGPT's connectors) is the user's explicit choice, never automatic, and the settings page explains the risk. |
-| AI-3 | M | MCP tools: list meetings, search meetings, get meeting details, get transcript (whole, or a time range, or one speaker), get summaries, save a summary, rename a speaker, update title/tags/notes. |
+| AI-3 | M | MCP tools: list meetings, search meetings, get meeting details, get transcript (whole, or a time range, or one speaker), get summaries, save a summary, rename a speaker, change the title, add tags and notes. |
 | AI-4 | M | The MCP server offers the summary templates as MCP prompts, so every assistant produces the same structure. |
 | AI-5 | M | The settings page shows ready-to-copy setup steps for Claude Desktop, Claude Code and ChatGPT, generated for this install's paths and port. |
 | AI-6 | M | **Copy for AI.** One button copies the transcript plus the summary template to the clipboard, for pasting into any assistant. This works with no setup at all and is always free. |
@@ -130,7 +130,7 @@ The app must work with **both Claude and ChatGPT**, and with other assistants, t
 
 | ID | Pri | Requirement |
 |---|---|---|
-| SUM-1 | M | The default summary template produces: short overview; questions asked (who asked, what, answer if given); requirements stated (who, what, any deadline or number); decisions; action items (owner, due date); open points; a list of doubtful passages worth checking in the audio. |
+| SUM-1 | M | The default summary template produces: short overview; questions asked (who asked, what, answer if given); requirements stated (who, what, any deadline or number); important discussion (topic, main points, where it ended); decisions; action items (owner, due date); open points; a list of doubtful passages worth checking in the audio. |
 | SUM-2 | M | Templates are editable text. The user can add their own (for example "client requirements", "interview notes", "stand-up"). |
 | SUM-3 | M | A template includes writing-style guidance: plain, natural language, no filler, facts tied to timestamps. |
 | SUM-4 | M | A meeting can hold several summaries. Each records the template, the assistant or model that wrote it, and the time. |
@@ -212,7 +212,7 @@ These settle questions the UI/UX designer raised. They are part of the requireme
 | D-6 | Playing an old meeting during a recording | Playback is disabled while recording, with a short explanation, because the played sound would be recorded into the current meeting. |
 | D-7 | Copy for AI on a very long meeting | The app shows the size before copying and warns when it is large. Splitting into parts is a later feature. |
 | D-8 | Meaning of "Private" | The wording must say exactly what it does: the audio is processed only on this PC. It must also say that the text can still leave through Copy for AI, or through the connector if AI access to private meetings is switched on. |
-| D-9 | REC-9: microphone silence | The system-audio silence warning is on by default. The microphone silence warning is a separate setting, off by default, since a muted listener is normal. |
+| D-9 | REC-9: microphone silence | The system-audio silence warning is on by default. The microphone silence warning is a separate setting, off by default, since a muted listener is normal. One case is always told, once: a microphone that has given no sound at all since the start (0.3.0). |
 | D-10 | Changing the data folder | The app offers "move my meetings" or "start empty", then restarts. Not allowed while recording or while a job runs. |
 | D-11 | Summaries in the app | Read-only in version 1. Assistants write them; the user can delete one. |
 | D-12 | Theme and style | Changed on 25 December 2026 at the owner's request: the interface follows the style of the owner's NetMerge app (dark navy, cyan and purple accents, sidebar, rounded cards, large numbers), with MeetMerge's own logo and layout. Dark is the default. |

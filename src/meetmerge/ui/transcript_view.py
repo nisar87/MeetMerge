@@ -28,7 +28,7 @@ def event_text(event: MeetingEvent) -> str:
     stream = t("REC_LBL_SPEAKER") if event.stream == StreamKind.SYSTEM else t("REC_LBL_MIC")
     d = event.detail or {}
     if event.kind == "device_changed":
-        name = d.get("new_name") or d.get("device") or d.get("name") or ""
+        name = d.get("new") or d.get("new_name") or d.get("device") or d.get("name") or ""
         return t("EVT_DEVICE_CHANGED", stream=stream, device=name) if name else t("EVT_DEVICE_LOST", stream=stream)
     if event.kind == "stream_lost":
         return t("EVT_DEVICE_LOST", stream=stream)
@@ -37,6 +37,8 @@ def event_text(event: MeetingEvent) -> str:
         if ms:
             return t("EVT_PAUSED", duration=fmt.duration_words(ms / 1000))
         return t("EVT_PAUSED", duration="").replace(" for ", "").strip()
+    if event.kind == "slept":
+        return t("EVT_SLEPT", duration=fmt.duration_words(d.get("seconds") or 0))
     if event.kind == "recovered":
         return t("EVT_RECOVERED")
     return ""

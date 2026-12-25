@@ -326,7 +326,7 @@ class FakeRepository:
             except KeyError:
                 raise NotFound(f"template {slug}") from None
 
-    def save_template(self, slug: str, name: str, description: str, body: str, *, is_default: bool = False) -> TemplateRow:
+    def save_template(self, slug: str, name: str, description: str, body: str, *, is_default: bool = False, is_builtin: bool | None = None) -> TemplateRow:
         with self._lock:
             old = self._templates.get(slug)
             make_default = is_default or not any(t.is_default for s, t in self._templates.items() if s != slug)

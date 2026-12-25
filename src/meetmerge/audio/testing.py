@@ -189,6 +189,7 @@ class FakeBackend:
         self.clock = clock
         self.devices: dict[str, FakeDevice] = {}
         self.defaults: dict[StreamKind, str] = {StreamKind.SYSTEM: "", StreamKind.MIC: ""}
+        self.call_defaults: dict[StreamKind, str] = {}  # stream -> device for calls, when it is not the default
         self.sources: dict[StreamKind, list[FakeSource]] = {StreamKind.SYSTEM: [], StreamKind.MIC: []}
         self.outputs: list[FakeOutput] = []
         self.fail_open: set[str] = set()  # device ids whose streams cannot be opened
@@ -243,6 +244,10 @@ class FakeBackend:
 
     def default_id(self, kind: StreamKind) -> str:
         return self.defaults[kind]
+
+    def call_default(self, kind: StreamKind) -> tuple[str, str]:
+        dev = self.devices.get(self.call_defaults.get(kind, self.defaults[kind]))
+        return (dev.id, dev.name) if dev is not None else ("", "")
 
     def is_present(self, kind: StreamKind, device_id: str) -> bool:
         dev = self.devices.get(device_id)

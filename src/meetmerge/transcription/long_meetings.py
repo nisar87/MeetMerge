@@ -202,6 +202,10 @@ def merge_results(parts: list[TranscriptResult], starts_ms: list[int], *, durati
     stats["parts"] = len(parts)
     for key in ("seconds", "audio_seconds"):
         stats[key] = round(sum(float(p.stats.get(key) or 0) for p in parts), 1)
+    stats.pop("echo_lines", None)
+    echo = sum(int(p.stats.get("echo_lines") or 0) for p in parts)
+    if echo:
+        stats["echo_lines"] = echo
     for key in ("diarization_error", "profile_error"):
         problems = [f"part {i + 1}: {p.stats[key]}" for i, p in enumerate(parts) if p.stats.get(key)]
         if problems:

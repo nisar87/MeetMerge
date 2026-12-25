@@ -28,6 +28,8 @@ WAV_HEADER_BYTES = 44
 BYTES_PER_FRAME = 2  # mono, 16-bit
 WAV_MAX_FRAMES = (0xFFFFFFFF - WAV_HEADER_BYTES) // BYTES_PER_FRAME  # a WAV cannot be larger than 4 GB
 SILENT_DB = -120.0
+SILENT_STREAM_DB = -60.0  # a whole recording below this held no sound
+SILENT_STREAM_MIN_MS = 10_000  # shorter recordings are tests or mistakes
 _ZERO_BLOCK = bytes(16000 * BYTES_PER_FRAME)
 
 STREAMS: tuple[StreamKind, StreamKind] = (StreamKind.SYSTEM, StreamKind.MIC)
@@ -39,6 +41,14 @@ def journal_path(folder: Path, kind: StreamKind) -> Path:
 
 def final_path(folder: Path, kind: StreamKind) -> Path:
     return folder / f"{kind.value}{FINAL_SUFFIX}"
+
+
+def silent_stream_events(streams, duration_ms: int, threshold_db: float = SILENT_STREAM_DB) -> list[MeetingEvent]:
+    """One 'silent_stream' event for each (kind, peak dB, had_device) that held no sound in the whole recording."""
+    if duration_ms < SILENT_STREAM_MIN_MS:
+        return []
+    return [MeetingEvent(t_ms=duration_ms, kind="silent_stream", stream=kind, detail={"had_device": bool(had)})
+            for kind, peak_db, had in streams if peak_db < threshold_db]
 
 
 def peak_to_db(peak: int | float) -> float:

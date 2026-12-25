@@ -8,6 +8,8 @@ OWNER: C.
 """
 from __future__ import annotations
 
+import hashlib
+
 from ..contracts.connector import MCP_PROMPT_PREFIX
 from ..contracts.storage import Repository
 from ..contracts.types import TemplateRow
@@ -15,7 +17,7 @@ from ..contracts.types import TemplateRow
 DEFAULT_TEMPLATE_SLUG = "default"
 DEFAULT_TEMPLATE_NAME = "Meeting summary"
 DEFAULT_TEMPLATE_DESCRIPTION = (
-    "Overview, questions asked, requirements, decisions, action items, open points, "
+    "Overview, questions asked, requirements, important discussion, decisions, action items, open points, "
     "and passages to check in the audio. Every item cites its time in the transcript."
 )
 
@@ -30,6 +32,7 @@ How to write
 - Use the speaker names exactly as the transcript shows them, for example "Me", "Speaker 1" or a real name.
 - Keep names, numbers, dates, amounts and product terms exactly as they were spoken.
 - Write in the main language of the meeting unless the user asks for another language.
+- If the user's own notes are given with the meeting, use them: they show what matters to the user. Cover every point in them, with the transcript time where it was discussed. When a point is only in the notes and not in the transcript, write "(from your notes)" instead of a time.
 - Use exactly the headings below, in this order. If a section has nothing, keep the heading and write "None."
 
 ## Overview
@@ -47,6 +50,12 @@ One bullet for each question. Say who asked, what they asked, and the answer wit
 Everything a person said they need, want or expect. One bullet each. Say who stated it and what is required, with any deadline, number, amount or limit exactly as spoken.
 
 - **Speaker 2**: the export must handle 50,000 rows. Deadline: end of March. [0:14:03]
+
+## Important discussion
+
+The topics that were discussed at length or that matter for what happens next, and that are not already covered by another section. One bullet for each topic: what it was about, the main points or reasons on each side with the name of who made them, and where it ended.
+
+- Moving the release to April: **Speaker 1** wants more time for testing, **Me** is worried about the contract date. It ended without a decision. [0:18:20]
 
 ## Decisions
 
@@ -78,6 +87,12 @@ The example bullets above only show the form. Do not copy their content.
 """
 
 
+# SHA-256 of the built-in text of earlier versions. A stored template with one of these was never edited by the user.
+_EARLIER_BODIES = {
+    "fdf98ab55d8ff6c80d3fcfdc0df99153973f40017f607e7a39f464fe1e38337e",  # 0.1 and 0.2
+}
+
+
 def prompt_name(slug: str) -> str:
     """MCP prompt name of a template: 'summary_' + slug with '-' as '_'."""
     return MCP_PROMPT_PREFIX + slug.replace("-", "_")
@@ -89,7 +104,7 @@ def read_and_save_instructions(slug: str, meeting_id: int | None = None) -> str:
     id_arg = f"meeting_id {meeting_id}" if meeting_id is not None else "the meeting's id"
     return (
         "How to do this with the MeetMerge tools\n\n"
-        f"1. Read {which} with `get_transcript` ({id_arg}). A long meeting comes in pages: "
+        f"1. Call `get_meeting` ({id_arg}) for the speakers and the user's own notes. Then read {which} with `get_transcript` ({id_arg}). A long meeting comes in pages: "
         "while the result says `truncated` is true, call `get_transcript` again with `start` set to `next_start`, "
         "until you have read all of it. Read the whole meeting before you write.\n"
         "2. Cite times as `[H:MM:SS]`, taken from the start of the transcript line, for example [0:12:34].\n"
@@ -114,11 +129,17 @@ def pick_default_template(templates: list[TemplateRow]) -> TemplateRow | None:
 
 
 def install_builtin_templates(repo: Repository) -> bool:
-    """Insert the built-in template if the templates table is empty. Returns True if something was written.
+    """Insert the built-in template if the templates table is empty, or bring it up to date when it still has the text of
+    an earlier version. Returns True if something was written.
 
     Never overwrites: a template the user edited or added is left alone.
     """
-    if repo.list_templates():
+    templates = repo.list_templates()
+    if templates:
+        for t in templates:
+            if t.slug == DEFAULT_TEMPLATE_SLUG and t.is_builtin and hashlib.sha256(t.body.strip().encode("utf-8")).hexdigest() in _EARLIER_BODIES:
+                repo.save_template(t.slug, t.name, DEFAULT_TEMPLATE_DESCRIPTION, DEFAULT_TEMPLATE_BODY, is_default=t.is_default, is_builtin=True)
+                return True
         return False
     repo.save_template(
         DEFAULT_TEMPLATE_SLUG,

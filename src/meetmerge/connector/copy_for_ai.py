@@ -47,6 +47,8 @@ def build_copy_text(repo: Repository, settings: Settings, meeting_id: int, templ
     parts.append(facts)
     if row.tags:
         parts.append(f"Tags: {', '.join(row.tags)}")
+    if template is not None and data.detail.notes.strip():
+        parts += ["", "The user's own notes about this meeting:", "", data.detail.notes.strip(), ""]
     parts.append(
         "Each transcript line starts with its time from the start of the recording, as [H:MM:SS]. "
         "Speaker names such as \"Speaker 1\" are labels made by the recorder, not real names."

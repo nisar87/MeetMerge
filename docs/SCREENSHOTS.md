@@ -163,3 +163,15 @@ All meetings, names and devices in these pictures are made up. `scripts/make_scr
 | Dark | Light |
 |---|---|
 | ![The update is installed, dark](screenshots/41_update_restart.png) | ![The update is installed, light](screenshots/light/41_update_restart.png) |
+
+## The app says when something was not recorded
+
+| Dark | Light |
+|---|---|
+| ![The app says when something was not recorded, dark](screenshots/42_meeting_notices.png) | ![The app says when something was not recorded, light](screenshots/light/42_meeting_notices.png) |
+
+## Windows uses another device for calls
+
+| Dark | Light |
+|---|---|
+| ![Windows uses another device for calls, dark](screenshots/43_other_call_device.png) | ![Windows uses another device for calls, light](screenshots/light/43_other_call_device.png) |

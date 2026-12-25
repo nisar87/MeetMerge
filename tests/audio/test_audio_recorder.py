@@ -11,9 +11,11 @@ from audio_rig import GB, loud_ranges
 from meetmerge.audio import journal
 from meetmerge.audio.testing import FAKE_MIC_ID, FAKE_OUTPUT_ID, FakeBackend, tone
 from meetmerge.contracts.recorder import (
+    CallDevice,
     DeviceChanged,
     DiskLow,
     Levels,
+    PcSlept,
     RecorderError,
     RecorderErrorCode,
     RecorderProblem,
@@ -501,9 +503,115 @@ def test_system_silence_warning_on_and_off(rig):
 
 def test_microphone_silence_warning_is_a_separate_setting_off_by_default(rig):
     rig.start(silence_warn_seconds=10)
-    rig.run(30.0, mic=False)
+    rig.run(1.0)
+    rig.run(30.0, mic=False)  # heard once: the user is only listening
     assert not rig.of(SilenceWarning)
+    result = rig.rec.stop()
+    assert "silent_stream" not in [e.kind for e in result.events]
+
+
+def test_a_microphone_that_never_gave_a_sound_is_told_once_and_noted_at_the_end(rig):
+    rig.start(silence_warn_seconds=10)
+    rig.run(40.0, mic_amp=0.0)
+    assert [(w.stream, w.active) for w in rig.of(SilenceWarning)] == [(MIC, True)]
+    rig.rec.pause()
+    rig.rec.resume()
+    result = rig.rec.stop()
+    assert [(e.stream, e.detail["had_device"]) for e in result.events if e.kind == "silent_stream"] == [(MIC, True)]
+
+
+def test_the_never_heard_warning_ends_for_good_with_the_first_sound(rig):
+    rig.start(silence_warn_seconds=10)
+    rig.run(12.0, mic_amp=0.0)
+    rig.run(1.0)
+    rig.run(30.0, mic_amp=0.0)
+    assert [(w.stream, w.active) for w in rig.of(SilenceWarning)] == [(MIC, True), (MIC, False)]
     rig.rec.stop()
+
+
+# --------------------------------------------------------------------------- the Windows device for calls
+
+
+def test_another_device_for_calls_is_reported_until_it_is_the_same(rig):
+    rig.backend.add_device("headset", "Headset", SYS)
+    rig.backend.call_defaults[SYS] = "headset"
+    rig.start()
+    rig.run(3.0)
+    assert [(e.stream, e.recorded_name, e.call_name) for e in rig.of(CallDevice)] == [(SYS, "Fake Speakers", "Headset")]
+    rig.backend.set_default(SYS, "headset")
+    rig.run(3.0)
+    assert [e.call_name for e in rig.of(CallDevice)] == ["Headset", ""]
+    rig.rec.stop()
+
+
+def test_a_device_chosen_in_the_settings_is_not_questioned(rig):
+    rig.backend.add_device("headset", "Headset", SYS)
+    rig.backend.call_defaults[SYS] = "headset"
+    rig.start(system_device_id=FAKE_OUTPUT_ID)
+    rig.run(3.0)
+    assert not rig.of(CallDevice)
+    rig.rec.stop()
+
+
+# --------------------------------------------------------------------------- the PC sleeps
+
+
+@pytest.mark.parametrize("late_audio", [False, True])
+def test_time_asleep_is_left_out(rig, late_audio):
+    rig.start()
+    rig.run(5.03)  # the last chunks wait in the queue
+    rig.clock.advance(3600.0)
+    if late_audio:  # the devices may deliver before the writer runs again
+        rig.system.feed_tone(0.02, 440.0, 0.25)
+        rig.mic.feed_tone(0.02, 220.0, 0.25)
+        rig.clock.advance(0.02)
+    rig.rec.tick()
+    rig.run(5.0)
+    result = rig.rec.stop()
+    a, b = assert_equal_files(rig, result)
+    assert abs(result.duration_ms - 10_030) <= 120
+    for x in (a, b):  # sound on both sides of the sleep, no hole of a second
+        assert np.count_nonzero(np.abs(x.astype(np.int32)) > 500) / len(x) > 0.9
+    slept = [e for e in result.events if e.kind == "slept"]
+    assert len(slept) == 1 and slept[0].detail == {"seconds": 3600} and abs(slept[0].t_ms - 5030) <= 100
+    assert [(e.t_ms, e.seconds) for e in rig.of(PcSlept)] == [(slept[0].t_ms, 3600)]
+
+
+def test_stop_right_after_sleep_leaves_it_out_too(rig):
+    rig.start()
+    rig.run(5.0)
+    rig.clock.advance(900.0)
+    result = rig.rec.stop()
+    assert_equal_files(rig, result)
+    assert abs(result.duration_ms - 5000) <= 100 and "slept" in [e.kind for e in result.events]
+
+
+def test_sleep_while_paused_changes_nothing(rig):
+    rig.start()
+    rig.run(3.0)
+    rig.rec.pause()
+    rig.clock.advance(900.0)
+    rig.rec.tick()
+    rig.clock.advance(900.0)
+    rig.rec.resume()
+    rig.run(3.0)
+    result = rig.rec.stop()
+    assert abs(result.duration_ms - 6000) <= 100 and "slept" not in [e.kind for e in result.events]
+
+
+def test_a_blocked_disk_is_not_taken_for_sleep(rig):
+    rig.start()
+    rig.run(3.0)
+    for _ in range(1000):  # 20 s without a writer pass, while the devices go on
+        rig.clock.advance(0.02)
+        rig.system.feed_tone(0.02, 440.0, 0.25)
+        rig.mic.feed_tone(0.02, 220.0, 0.25)
+    rig.rec.tick()
+    rig.run(1.0)
+    result = rig.rec.stop()
+    a, _b = assert_equal_files(rig, result)
+    assert abs(result.duration_ms - 24_000) <= 100 and "slept" not in [e.kind for e in result.events]
+    assert np.count_nonzero(np.abs(a.astype(np.int32)) > 500) / len(a) > 0.9
 
 
 def test_microphone_silence_warning_when_enabled_and_system_one_disabled(rig):

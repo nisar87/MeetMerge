@@ -44,6 +44,7 @@ from ..contracts.storage import MeetingFilter, NotFound, Repository, StorageErro
 from ..contracts.types import (
     AudioState,
     MeetingDetail,
+    MeetingEvent,
     MeetingRow,
     MeetingStatus,
     SegmentRow,
@@ -673,10 +674,29 @@ class MeetingTools:
                     clean_tags.append(word)
             if len(clean_tags) > 30:
                 raise ToolError("Too many tags. Keep it to 30 or fewer.")
-        if notes is not None and len(notes) > MAX_NOTES_CHARS:
-            raise ToolError(f"The notes are too long. Keep them under {MAX_NOTES_CHARS} characters.")
+        # What the user wrote is never lost: notes and tags are added to, and a replaced title is remembered so that
+        # the app can offer to put it back.
+        repo = self.state.repo()
+        old = repo.get_meeting(meeting_id)
+        all_notes: str | None = None
+        if notes is not None:
+            added = notes.strip()
+            if not added:
+                raise ToolError("`notes` is empty. It is added to the notes; notes can only be deleted in the app.")
+            mine = old.notes.rstrip()
+            # an assistant that sends the old notes back with something added has already joined them
+            all_notes = added if not mine or added.startswith(mine) or added.endswith(mine) else f"{mine}\n\n{added}"
+            if len(all_notes) > MAX_NOTES_CHARS:
+                raise ToolError(f"The notes would be too long. Keep them under {MAX_NOTES_CHARS} characters.")
+        if clean_tags is not None:
+            known = {tag.casefold() for tag in old.row.tags}
+            clean_tags = [*old.row.tags, *(tag for tag in clean_tags if tag.casefold() not in known)]
+            if len(clean_tags) > 30:
+                raise ToolError("Too many tags. Keep it to 30 or fewer.")
+        if clean_title is not None and clean_title != old.row.title:
+            repo.add_events(meeting_id, [MeetingEvent(t_ms=0, kind="title_changed", detail={"old": old.row.title, "new": clean_title})])
         # is_private and consent_given are never passed: an assistant cannot change them.
-        row = self.state.repo().update_meeting(meeting_id, title=clean_title, tags=clean_tags, notes=notes)
+        row = repo.update_meeting(meeting_id, title=clean_title, tags=clean_tags, notes=all_notes)
         log.info("meeting %d updated by an assistant", meeting_id)
         return meeting_json(row)
 
@@ -695,7 +715,7 @@ _DESCRIPTIONS: dict[str, str] = {
         "with the match between [[ and ]]."
     ),
     "get_meeting": (
-        "Details of one meeting: notes, language, the speakers (key and display name), the saved summaries "
+        "Details of one meeting: the user's own notes, language, the speakers (key and display name), the saved summaries "
         "(headers only) and recording events such as a device change."
     ),
     "get_transcript": (
@@ -715,7 +735,10 @@ _DESCRIPTIONS: dict[str, str] = {
         "Give a speaker a real name in one meeting, for example 'S1' or 'Speaker 1' becomes 'Ayesha'. "
         "Applies to all of that speaker's lines in that meeting. Only do this when the user asked for it or confirmed the name."
     ),
-    "update_meeting": "Change the title, tags (words without spaces) or notes of a meeting. Leave out what should stay as it is.",
+    "update_meeting": (
+        "Change the title of a meeting, or add tags (words without spaces) or notes. `tags` and `notes` are added to what is "
+        "there; removing them is only possible in the app. Leave out what should stay as it is."
+    ),
     "list_templates": "The summary templates of the app (also offered as MCP prompts). Use get_template for the text of one.",
     "get_template": (
         "The full text of one summary template, with the instructions for reading the meeting and saving the result. "

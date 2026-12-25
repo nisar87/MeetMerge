@@ -15,6 +15,7 @@ lines starting with "MRJOB " followed by one JSON object.
 """
 from __future__ import annotations
 
+import bisect
 import json
 import os
 import sys
@@ -234,6 +235,101 @@ def assign_speakers(segments, turns):
     return out
 
 
+# ----------------------------------------------------------------------------- loudspeaker echo (pure, tested without models)
+
+ECHO_SECONDS = 1.0  # the echo of a word is heard this close to the word itself (Whisper's word times are not exact)
+ECHO_RUN = 3  # at least this many words in a row must be the same before anything counts as an echo
+ECHO_KNOWN = 3  # after this many clear echoes the meeting is known to be on loudspeakers: single words count too
+
+
+def _echo_words(segments):
+    """[(start, end, plain text)] per segment. Without word times the words are spread evenly over the segment."""
+    out = []
+    for seg in segments:
+        words = seg.get("words") or []
+        if not words:
+            texts = str(seg["text"]).split()
+            step = (seg["end"] - seg["start"]) / float(max(1, len(texts)))
+            words = [{"start": seg["start"] + i * step, "end": seg["start"] + (i + 1) * step, "text": " " + x} for i, x in enumerate(texts)]
+        out.append([(float(w["start"]), float(w["end"]), "".join(c for c in str(w["text"]).lower() if c.isalnum()), w) for w in words])
+    return out
+
+
+def _same_words(mic, system):
+    """Which words of `mic` are also in `system`, in the same order and at nearly the same time (longest common sequence)."""
+    n, m = len(mic), len(system)
+    best = [[0] * (m + 1) for _ in range(n + 1)]
+    same = [[False] * m for _ in range(n)]
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            same[i][j] = bool(mic[i][2]) and mic[i][2] == system[j][2] and abs(mic[i][0] - system[j][0]) <= ECHO_SECONDS
+            best[i][j] = 1 + best[i + 1][j + 1] if same[i][j] else max(best[i + 1][j], best[i][j + 1])
+    found = [False] * n
+    i = j = 0
+    while i < n and j < m:
+        if same[i][j]:
+            found[i] = True
+            i, j = i + 1, j + 1
+        elif best[i + 1][j] >= best[i][j + 1]:
+            i += 1
+        else:
+            j += 1
+    return found
+
+
+def remove_echo(system_segments, mic_segments):
+    """SP-6: on loudspeakers the microphone also hears the other people. Leaves those words out of the mic segments.
+
+    Words go only when they repeat what the meeting sound says at the same moment, several in a row. What the user says
+    stays, also in the middle of an echo: when in doubt a word is kept. Returns (mic segments, number of changed lines)."""
+    if not system_segments or not mic_segments:
+        return mic_segments, 0
+    system = sorted((w for seg in _echo_words(system_segments) for w in seg), key=lambda w: w[0])
+    mic = _echo_words(mic_segments)
+    starts = [w[0] for w in system]
+    longest = max(w[1] - w[0] for w in system)
+    found, near = [], []
+    for words in mic:
+        a = bisect.bisect_left(starts, min(w[0] for w in words) - ECHO_SECONDS - longest) if words else 0
+        b = bisect.bisect_right(starts, max(w[1] for w in words) + ECHO_SECONDS) if words else 0
+        near.append(system[a:b])
+        found.append(_same_words(words, near[-1]))
+
+    def runs(flags, value):
+        out, begin = [], None
+        for i, f in enumerate(list(flags) + [not value]):
+            if f == value and begin is None:
+                begin = i
+            elif f != value and begin is not None:
+                out.append((begin, i))
+                begin = None
+        return out
+
+    clear = sum(1 for flags in found for a, b in runs(flags, True) if b - a >= ECHO_RUN)
+    out, changed = [], 0
+    for seg, words, flags, others in zip(mic_segments, mic, found, near):
+        keep_from = ECHO_RUN if clear < ECHO_KNOWN else 1
+        echo = [False] * len(words)
+        for a, b in runs(flags, True):
+            if b - a >= keep_from:
+                echo[a:b] = [True] * (b - a)
+        if any(echo):
+            # one or two misheard words next to an echo belong to it, when the others were speaking at that moment
+            for a, b in runs(echo, False):
+                if b - a <= 2 and all(any(s < w[1] and e > w[0] for s, e, _t, _w in others) for w in words[a:b]):
+                    echo[a:b] = [True] * (b - a)
+        if not any(echo):
+            out.append(seg)
+            continue
+        changed += 1
+        for a, b in runs(echo, False):
+            part = [w[3] for w in words[a:b]]
+            text = "".join(str(w["text"]) for w in part).strip()
+            if any(w[2] for w in words[a:b]):
+                out.append({"start": part[0]["start"], "end": part[-1]["end"], "text": text, "words": part if seg.get("words") else []})
+    return out, changed
+
+
 def number_speakers(segments, names=None):
     """Raw speaker ids -> 'S1', 'S2', ... by first appearance in time. Changes `segments` in place.
     `names`, when given, receives the mapping."""
@@ -269,6 +365,9 @@ def build_result(params, system_segments, mic_segments, turns, diarized, languag
     profiles: {raw speaker id: voice profile} or None; ends up in stats["speaker_profiles"] under the final names.
     """
     out = []
+    mic_segments, echo_lines = remove_echo(system_segments, mic_segments)
+    if echo_lines:
+        stats["echo_lines"] = echo_lines
     if system_segments:
         if diarized and turns:
             names = {}
@@ -345,6 +444,25 @@ def _cuda_count():
         return 0
 
 
+def _gpu_libraries_missing():
+    """Name of an NVIDIA library that Whisper's GPU code needs and this Windows PC does not have, else ''. Without this
+    check the model loads, and the first use of the GPU fails, for some libraries by ending the whole process."""
+    if sys.platform != "win32":
+        return ""
+    import ctypes
+
+    for name in ("cublas64_12.dll", "cudnn_ops64_9.dll"):
+        for mode in (0, None):  # 0: also look in PATH, as the GPU code does
+            try:
+                ctypes.WinDLL(name, winmode=mode)
+                break
+            except OSError:
+                pass
+        else:
+            return name
+    return ""
+
+
 def _gpu_name():
     try:
         import subprocess
@@ -382,7 +500,7 @@ def load_whisper(params, models_dir, model_path=None):
     elif wanted_device == "cpu":
         tries.append(("cpu", "int8" if wanted_type == "auto" else wanted_type))
     else:  # auto: the GPU only if one is visible, and the CPU as the way out
-        if _cuda_count() > 0:
+        if _cuda_count() > 0 and not _gpu_libraries_missing():
             tries.append(("cuda", "float16" if wanted_type == "auto" else wanted_type))
         tries.append(("cpu", "int8" if wanted_type in ("auto", "float16", "int8_float16") else wanted_type))
 
@@ -703,7 +821,20 @@ def run(params, in_dir, out_dir, report=None, models_dir=None, model_path=None, 
             if transcribe_fn is not None:
                 segs, lang = transcribe_fn(audio[stream], stream, params, on_fraction)
             else:
-                segs, lang = whisper_transcribe(model, audio[stream], params, on_fraction, is_cancelled)
+                try:
+                    segs, lang = whisper_transcribe(model, audio[stream], params, on_fraction, is_cancelled)
+                except JobCancelled:
+                    raise
+                except Exception as e:
+                    # The model can load on the GPU and still fail there later (too little memory, a missing library).
+                    # With the device on "auto" the CPU does the work instead.
+                    if stats.get("device") != "cuda" or str(params.get("device") or "auto") != "auto":
+                        raise
+                    stats["gpu_error"] = _short(e)
+                    stats.pop("gpu", None)
+                    model = None
+                    model, stats["device"], stats["compute_type"] = load_whisper(dict(params, device="cpu"), models_dir, model_path)
+                    segs, lang = whisper_transcribe(model, audio[stream], params, on_fraction, is_cancelled)
             segments[stream] = list(segs)
             if lang:
                 languages[stream] = str(lang)

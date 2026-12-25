@@ -1,6 +1,7 @@
 """SqliteRepository: every method of the Repository contract (owner B)."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import sqlite3
 import subprocess
@@ -106,7 +107,6 @@ def test_mark_audio_missing(repo):
 
 
 def test_stream_without_device_is_stored_as_silent(repo, paths):
-    import dataclasses
 
     uid = "20261225-080000-000002"
     mid = repo.create_meeting(uid, "No mic", "2026-12-25T08:00:00Z")
@@ -422,6 +422,21 @@ def test_templates(repo):
     repo.save_template("stand-up", "Stand-up", "", "user edit")
     repo.reset_builtin_templates()
     assert repo.get_template("stand-up").body == "v1"
+
+
+def test_an_updated_builtin_template_becomes_the_new_original(repo):
+    repo.save_template("default", "Summary", "", "v1", is_default=True)
+    repo.save_template("default", "Summary", "", "v2", is_default=True, is_builtin=True)
+    repo.save_template("default", "Summary", "", "user edit", is_default=True)
+    repo.reset_builtin_templates()
+    assert repo.get_template("default").body == "v2"
+
+
+def test_the_number_of_echo_lines_comes_with_the_meeting(repo, make_meeting):
+    mid = make_meeting()
+    assert repo.get_meeting(mid).echo_lines == 0
+    repo.save_transcript(mid, None, dataclasses.replace(sample_result(), stats={"echo_lines": 4}), "Me")
+    assert repo.get_meeting(mid).echo_lines == 4
 
 
 # ------------------------------------------------------------------ search

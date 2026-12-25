@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 _RENDER = 0  # EDataFlow.eRender
 _CAPTURE = 1  # EDataFlow.eCapture
 _ROLE_CONSOLE = 0
+_ROLE_COMMUNICATIONS = 2
 _STATE_ACTIVE = 1
 
 
@@ -59,6 +60,10 @@ class AudioBackend(Protocol):
 
     def default_id(self, kind: StreamKind) -> str:
         """Endpoint id of the Windows default device, '' when there is none."""
+        ...
+
+    def call_default(self, kind: StreamKind) -> tuple[str, str]:
+        """(endpoint id, name) of the device Windows uses for calls (its "default communications device"), ('', '') when none."""
         ...
 
     def is_present(self, kind: StreamKind, device_id: str) -> bool:
@@ -134,10 +139,10 @@ def _friendly_name(dev) -> str:
         return AudioUtilities.CreateDevice(dev).FriendlyName or ""
 
 
-def default_endpoint_id(kind: StreamKind) -> str:
+def default_endpoint_id(kind: StreamKind, *, for_calls: bool = False) -> str:
     """'' when Windows has no default device of this kind (or Core Audio cannot be asked)."""
     try:
-        return _enumerator().GetDefaultAudioEndpoint(_flow(kind), _ROLE_CONSOLE).GetId() or ""
+        return _enumerator().GetDefaultAudioEndpoint(_flow(kind), _ROLE_COMMUNICATIONS if for_calls else _ROLE_CONSOLE).GetId() or ""
     except Exception:  # noqa: BLE001 - COMError E_NOTFOUND when there is no device
         return ""
 

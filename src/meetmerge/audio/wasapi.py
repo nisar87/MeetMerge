@@ -260,6 +260,10 @@ class WasapiBackend:
     def default_id(self, kind: StreamKind) -> str:
         return devices.default_endpoint_id(kind)
 
+    def call_default(self, kind: StreamKind) -> tuple[str, str]:
+        device_id = devices.default_endpoint_id(kind, for_calls=True)
+        return device_id, devices.endpoint_name(device_id)
+
     def is_present(self, kind: StreamKind, device_id: str) -> bool:
         return devices.endpoint_present(device_id)
 

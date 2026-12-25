@@ -193,6 +193,9 @@ def recover_folder(folder: Path, *, reason: str = "recovered", wait_seconds: flo
     )
 
     old = manifest or Manifest()
+    checked = [(k, journal.peak_to_db(peaks[k]), journal.stream_info(old, k).get("had_device", True)) for k in STREAMS]
+    for event in journal.silent_stream_events(checked, duration_ms):
+        journal.append_event(folder, event)
     new = Manifest(
         version=MANIFEST_VERSION,
         meeting_uid=old.meeting_uid or folder.name,

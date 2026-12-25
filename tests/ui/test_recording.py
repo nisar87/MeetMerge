@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import mr_fakes as fk
+from meetmerge.contracts.recorder import CallDevice, PcSlept
 from meetmerge.contracts.recorder import (
     DeviceChanged,
     Levels,
@@ -162,3 +163,26 @@ def test_quit_while_starting_asks(app, asked, pump, monkeypatch):
     app.request_quit()
     pump()
     assert asked == ["quit"] and app.exits == []
+
+
+def test_another_device_for_calls_shows_a_banner_and_one_tray_message(app, env, pump):
+    start(app, pump)
+    before = len(app.tray.messages)
+    env.recorder.emit(CallDevice(StreamKind.SYSTEM, "Speakers", "Headset"))
+    env.recorder.emit(CallDevice(StreamKind.MIC, "Built-in microphone", "Headset microphone"))
+    pump()
+    assert app.window.panel.banner_keys()[:2] == ["call_system", "call_mic"]
+    text = app.window.panel.banners[0].text()
+    assert '"Headset"' in text and '"Speakers"' in text
+    assert len(app.tray.messages) == before + 1
+    env.recorder.emit(CallDevice(StreamKind.SYSTEM, "Headset", ""))
+    env.recorder.emit(CallDevice(StreamKind.MIC, "Headset microphone", ""))
+    pump()
+    assert not [k for k in app.window.panel.banner_keys() if k.startswith("call")]
+
+
+def test_sleep_during_a_recording_is_told_in_the_tray(app, env, pump):
+    start(app, pump)
+    env.recorder.emit(PcSlept(5000, 1800))
+    pump()
+    assert "asleep for 30 minutes" in app.tray.messages[-1][0]

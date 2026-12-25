@@ -8,11 +8,12 @@ import os, shutil, sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
-HOME = ROOT / ".tmp" / "screenshots-home"
 THEME = "light" if "light" in sys.argv[1:] else "dark"
+HOME = ROOT / ".tmp" / f"screenshots-home-{THEME}"
 os.environ.update(QT_QPA_PLATFORM="offscreen", MEETMERGE_HOME=str(HOME),
                   MEETMERGE_SECRET_BACKEND="file")
 sys.path[:0] = [str(ROOT / "tests" / "app"), str(ROOT / "src")]
+from PySide6.QtCore import QEvent
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
 qapp = QApplication([])
@@ -25,8 +26,9 @@ spec = importlib.util.spec_from_file_location("appconf", ROOT / "tests" / "app" 
 c = importlib.util.module_from_spec(spec); sys.modules["appconf"] = c; spec.loader.exec_module(c)
 from meetmerge.app import bridge
 from meetmerge.app.main import Application
-from meetmerge.contracts.recorder import Levels, SilenceWarning
-from meetmerge.contracts.types import JobStage, JobState, StreamKind
+from meetmerge.connector.templates import DEFAULT_TEMPLATE_BODY
+from meetmerge.contracts.recorder import CallDevice, Levels, SilenceWarning
+from meetmerge.contracts.types import JobStage, JobState, MeetingEvent, StreamKind
 from meetmerge.ui import theme
 
 theme.apply_theme(qapp, THEME)
@@ -34,11 +36,13 @@ bridge.set_sync(True)
 shutil.rmtree(HOME, ignore_errors=True)
 out = ROOT / "docs" / "screenshots" / ("light" if THEME == "light" else ""); out.mkdir(parents=True, exist_ok=True)
 env = c.make_env(HOME)
+fk.DEFAULT_TEMPLATE_BODY = DEFAULT_TEMPLATE_BODY
 env.connector.install_builtin_templates()
 
 def pump():
     for _ in range(8):
         qapp.processEvents()
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)  # remove what the app has replaced
 
 def hide_paths(widget):
     """Show an example folder instead of the one this script runs in."""
@@ -114,8 +118,16 @@ app.show_first_run(); shot(app.first_run, "31_first_run"); app.first_run.hide()
 from meetmerge.app import update_model as upd
 from meetmerge.updates.release import Asset, Release
 u, x = app.ctx.updates, Asset("x", "", 1, "")
-u.install_, u.release = object(), Release("0.3.0", "", "", x, x)
+u.install_, u.release = object(), Release("0.4.0", "", "", x, x)
 w.resize(1240, 800); w.show_page("overview"); u._set(upd.AVAILABLE); shot(w, "40_update_available")
 app.show_settings("about"); u._set(upd.READY); shot(w, "41_update_restart")
+# What the app says when something was not recorded as expected.
+m = fk.add_meeting(repo, "Project kickoff", started_at=at(2, 10), transcript=True, audio_dir=env.paths.home / "m")
+repo.add_events(m, [MeetingEvent(0, "title_changed", None, {"old": "Meeting, 24 December, 10:30", "new": "Project kickoff"}),
+                    MeetingEvent(18_000, "slept", None, {"seconds": 840}), MeetingEvent(60_000, "silent_stream", StreamKind.MIC, {"had_device": True})])
+u._set(upd.IDLE); w.show_meeting(m); app.ctx.changed(); shot(w, "42_meeting_notices")
+w.show_page("overview"); w.panel.start_stop.click(); pump()
+env.recorder.emit(CallDevice(StreamKind.SYSTEM, "Headphones (Jabra Evolve)", "Speakers (Realtek Audio)")); levels(-90, -120, -22, -30, 12_000)
+shot(w, "43_other_call_device"); w.panel.start_stop.click(); env.services.wait_background(5)
 app.close(); env.services.wait_background(5)
 print(sorted(x.name for x in out.glob("*.png")))

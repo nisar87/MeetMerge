@@ -328,7 +328,7 @@ class MemoryRepository:
         except KeyError:
             raise NotFound(f"template {slug}") from None
 
-    def save_template(self, slug, name, description, body, *, is_default=False) -> TemplateRow:
+    def save_template(self, slug, name, description, body, *, is_default=False, is_builtin=None) -> TemplateRow:
         with self._lock:
             self._write()
             old = self.templates.get(slug)

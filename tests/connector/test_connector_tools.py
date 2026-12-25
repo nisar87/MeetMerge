@@ -373,11 +373,17 @@ def test_update_meeting(env):
     pub = env.ids.public
     out = env.ok("update_meeting", {"meeting_id": pub, "title": " Acme  kickoff ", "tags": ["client a", "acme", "acme", " "], "notes": "New notes."})
     assert set(out) == keys(MeetingJson)
-    assert out["title"] == "Acme kickoff" and out["tags"] == ["client-a", "acme"]
+    # tags and notes are added; what the user wrote stays, and the old title is remembered
+    assert out["title"] == "Acme kickoff" and out["tags"] == ["acme", "kickoff", "client-a"]
     detail = env.repo.get_meeting(pub)
-    assert detail.notes == "New notes." and detail.row.is_private is False
-    only_notes = env.ok("update_meeting", {"meeting_id": pub, "notes": ""})
-    assert only_notes["title"] == "Acme kickoff" and env.repo.get_meeting(pub).notes == ""
+    assert detail.notes == "Bring the price list.\n\nNew notes." and detail.row.is_private is False
+    changed = [e.detail for e in detail.events if e.kind == "title_changed"]
+    assert [d["new"] for d in changed] == ["Acme kickoff"] and changed[0]["old"] not in ("", "Acme kickoff")
+    assert "only be deleted in the app" in env.error("update_meeting", {"meeting_id": pub, "notes": " "})
+    joined = "Bring the price list.\n\nNew notes.\n- one more"
+    env.ok("update_meeting", {"meeting_id": pub, "notes": joined, "title": "Acme kickoff"})  # old notes sent back: not doubled
+    assert env.repo.get_meeting(pub).notes == joined
+    assert len([e for e in env.repo.get_meeting(pub).events if e.kind == "title_changed"]) == 1
     assert "Nothing to change" in env.error("update_meeting", {"meeting_id": pub})
     assert "cannot be empty" in env.error("update_meeting", {"meeting_id": pub, "title": "  "})
     # an assistant has no way to change the private flag: the argument does not exist

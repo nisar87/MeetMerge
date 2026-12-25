@@ -36,12 +36,14 @@ The app looks for a new version when it starts and every 6 hours. You can switch
 **Recording**
 - Records the meeting sound and your microphone as two separate tracks, so your own words are always marked correctly.
 - Writes to disk all the time. After a crash or a power cut, the recording is recovered at the next start.
-- Warns you when there is no sound, when a device is lost and when the disk is getting full.
+- Warns you when there is no sound, when Windows uses another device for calls, when a device is lost and when the disk is getting full.
+- If the PC sleeps during a recording, that time is left out and the meeting page says so.
 
 **Transcription**
 - On your own PC, free and private, with Whisper (`small` by default; you can choose a larger model).
 - Or on a remote GPU with Whisper `large-v3`. This is faster and more accurate, but the audio leaves your PC. Long meetings are sent in parts.
 - Separates the voices of the other people (Speaker 1, Speaker 2 and so on). Rename a speaker once and the whole transcript changes.
+- On loudspeakers your microphone also hears the other people. Most of these repeated lines are left out. Headphones still give the best result.
 - If one engine fails, the app tries again and then uses the next one.
 
 **Working with a meeting**
@@ -59,14 +61,16 @@ There are three ways. The exact steps for each assistant are in Settings, AI ass
 2. **Connect an assistant on this PC** (Claude Desktop, Claude Code and other apps that support MCP). Ask "Summarise my last meeting", and the summary is saved in the app.
 3. **Connect over a web address**, for assistants such as ChatGPT on the web. This is off until you turn it on, and it is protected by a token.
 
-Summary templates decide what every summary contains, for example decisions, questions, requirements and actions, each with its time in the recording.
+Summary templates decide what every summary contains, for example questions, requirements, important discussion, decisions and actions, each with its time in the recording. Your own notes about the meeting are used too.
+
+An assistant can add tags and notes but cannot remove yours. When it changes a title, the app shows the old one and can put it back.
 
 ![A summary written by an assistant](docs/screenshots/03_meetings_summaries.png)
 
 ## Privacy
 
 - Recordings, transcripts and summaries are stored in `%USERPROFILE%\MeetMerge`. You can change the folder in Settings, Storage.
-- They leave your PC only when you choose it: the remote GPU, a connected assistant, or text you copy yourself.
+- They leave your PC only when you choose it: the remote GPU, a connected assistant, or text you copy yourself (Copy for AI includes your notes).
 - The app collects no usage data. It contacts GitHub to look for updates, and GitHub or Hugging Face to download the speech models.
 - Tokens are kept in the Windows Credential Manager, not in a file.
 

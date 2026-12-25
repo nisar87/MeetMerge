@@ -195,8 +195,8 @@ class Repository(Protocol):
 
     def get_template(self, slug: str) -> TemplateRow: ...
 
-    def save_template(self, slug: str, name: str, description: str, body: str, *, is_default: bool = False) -> TemplateRow:
-        """Insert or update by slug."""
+    def save_template(self, slug: str, name: str, description: str, body: str, *, is_default: bool = False, is_builtin: bool | None = None) -> TemplateRow:
+        """Insert or update by slug. `is_builtin=True`: the text is the app's own; `reset_builtin_templates` goes back to it."""
         ...
 
     def delete_template(self, slug: str) -> None:

@@ -33,11 +33,13 @@ import soxr
 from ..contracts.paths import EVENTS_NAME, MANIFEST_NAME
 from ..contracts.recorder import (
     MANIFEST_VERSION,
+    CallDevice,
     DeviceChanged,
     DeviceList,
     DiskLow,
     Levels,
     Manifest,
+    PcSlept,
     RecorderError,
     RecorderErrorCode,
     RecorderEvent,
@@ -70,6 +72,7 @@ STALL_SECONDS = 2.0  # a stream that should deliver but did not for this long is
 RETRY_SECONDS = 2.0  # a stream without a device tries again this often
 RESCAN_MIN_SECONDS = 30.0  # a full PortAudio restart (interrupts both streams briefly) at most this often
 MAX_WRITE_FAILURES = 5  # consecutive failed writer ticks before the recording is stopped
+SLEEP_SECONDS = 10.0  # nothing ran and nothing arrived for this long: the PC was asleep
 SILENT_DB = journal.SILENT_DB
 _EMPTY = np.zeros(0, dtype=np.int16)
 _DISK_FULL_ERRNOS = {28}  # ENOSPC
@@ -122,6 +125,7 @@ class _Stream:
         self.next_retry_s = 0.0
         self.backoff_s = RETRY_SECONDS
         self.last_tried = ""
+        self.call_device = ""  # name last sent as CallDevice
 
 
 @dataclass
@@ -139,6 +143,7 @@ class _Session:
     done: threading.Event = field(default_factory=threading.Event)
     first_flush: threading.Event = field(default_factory=threading.Event)
     last_flush_s: float = 0.0
+    last_process_s: float = 0.0
     last_disk_s: float = 0.0
     disk_warned: bool = False
     write_failures: int = 0
@@ -368,6 +373,7 @@ class Recorder:
         clock.start()
         now = clock.raw()
         session.last_flush_s = now
+        session.last_process_s = now
         session.last_disk_s = now
         for st in streams.values():
             st.aligner.reset(now)
@@ -535,6 +541,10 @@ class Recorder:
                 self._check_stream(s, st, now)
             except Exception:  # noqa: BLE001
                 log.exception("device check failed for %s", st.kind.value)
+            try:
+                self._check_call_device(st)
+            except Exception:  # noqa: BLE001
+                log.exception("call device check failed for %s", st.kind.value)
         try:
             self._check_keepalive(s, now)
         except Exception:  # noqa: BLE001
@@ -561,6 +571,21 @@ class Recorder:
                 reason = "no_data"
         if reason is not None:
             self._reopen(s, st, wanted, reason, now)
+
+    def _check_call_device(self, st: _Stream) -> None:
+        """Teams, Zoom and others often play on the Windows device for calls, which can be another one than the default
+        this recording follows. The user is told; a device chosen in the settings is never questioned."""
+        slot = st.slot
+        name = ""
+        if slot is not None and not st.fixed_id:
+            call_id, call_name = self._backend().call_default(st.kind)
+            if call_id and call_id != slot.device_id:
+                name = call_name
+        if name != st.call_device:
+            st.call_device = name
+            if name:
+                log.warning("%s: Windows uses %r for calls, this recording uses %r", st.kind.value, name, slot.device_name)
+            self._emit(CallDevice(st.kind, slot.device_name if slot is not None else "", name))
 
     def _reopen(self, s: _Session, st: _Stream, wanted: str, reason: str, now: float) -> None:
         backend = self._backend()
@@ -771,7 +796,10 @@ class Recorder:
     def _process(self, s: _Session, now: float) -> dict[StreamKind, tuple[float, float]]:
         """Drain both queues and (unless paused) write through the alignment rule. Returns the levels."""
         paused = s.clock.paused
-        expected = min(int(s.clock.now_s() * s.rate), s.max_frames)
+        if now - s.last_process_s >= SLEEP_SECONDS and not paused:
+            self._leave_out_sleep(s, now)
+        s.last_process_s = now
+        expected = min(int(s.clock.at_s(now) * s.rate), s.max_frames)
         levels: dict[StreamKind, tuple[float, float]] = {}
         for st in s.streams.values():
             peak_db, rms_db = SILENT_DB, SILENT_DB
@@ -795,6 +823,45 @@ class Recorder:
                 self._write(s, st, actions, events)
             levels[st.kind] = (peak_db, rms_db)
         return levels
+
+    def _leave_out_sleep(self, s: _Session, now: float) -> None:
+        """Nothing ran since the last pass. If no audio arrived for a long time either, the PC was asleep: that time is
+        not part of the meeting, so the clock goes on where it stood. (A slow disk alone also stops this thread, but then
+        audio kept arriving and nothing is left out.)"""
+        waiting: dict[StreamKind, list] = {}
+        moments = {s.last_process_s, now}
+        for st in s.streams.values():
+            items, st.pending = st.pending, []
+            while True:
+                try:
+                    items.append(st.queue.get_nowait())
+                except queue.Empty:
+                    break
+            waiting[st.kind] = items
+            moments.update(item[3] for item in items if s.last_process_s < item[3] < now)
+        order = sorted(moments)
+        asleep, awake = max(zip(order, order[1:]), key=lambda p: p[1] - p[0])
+        if awake - asleep < SLEEP_SECONDS:
+            for st in s.streams.values():
+                st.pending = waiting[st.kind]
+            return
+        for st in s.streams.values():  # first what still belongs before the sleep
+            st.pending = [i for i in waiting[st.kind] if i[3] <= asleep]
+        try:
+            s.last_process_s = asleep
+            self._process(s, asleep)
+            self._equalize(s, use_clock=True, at=asleep)
+        finally:
+            for st in s.streams.values():
+                st.pending += [i for i in waiting[st.kind] if i[3] > asleep]
+        s.clock.resume(awake)
+        for st in s.streams.values():
+            st.aligner.reset(awake)
+            st.silent_since_ms = None
+        t_ms, seconds = int(s.clock.at_s(awake) * 1000 + 0.001), int(round(awake - asleep))
+        log.warning("the PC was asleep for %d s; that time is left out", seconds)
+        self._event(s, "slept", detail={"seconds": seconds}, t_ms=t_ms)
+        self._emit(PcSlept(t_ms, seconds))
 
     def _flush(self, s: _Session, *, sync: bool | None = None) -> None:
         for st in s.streams.values():
@@ -866,8 +933,13 @@ class Recorder:
         return None
 
     def _silence(self, s: _Session, st: _Stream, peak_db: float, rec_ms: int) -> None:
-        if not st.warn_silence:
-            return
+        if not st.warn_silence and not st.silence_active:
+            # With the microphone warning off (a muted listener is normal) one case is still told, once: a microphone
+            # that has given no sound at all since the start is probably muted or the wrong one.
+            never_heard = st.kind is StreamKind.MIC and st.slot is not None and _db(st.peak / 32768.0) < s.request.silence_threshold_db
+            if not never_heard:
+                st.silent_since_ms = None
+                return
         if peak_db < s.request.silence_threshold_db:
             if st.silent_since_ms is None:
                 st.silent_since_ms = rec_ms
@@ -882,11 +954,12 @@ class Recorder:
 
     # ================================================================== pause / resume
 
-    def _equalize(self, s: _Session, *, use_clock: bool) -> int:
+    def _equalize(self, s: _Session, *, use_clock: bool, at: float | None = None) -> int:
         """Pad both streams to the same frame count and freeze the clock exactly there."""
         target = max(st.aligner.written for st in s.streams.values())
         if use_clock:
-            target = max(target, min(int(s.clock.now_s() * s.rate), s.max_frames))
+            seconds = s.clock.now_s() if at is None else s.clock.at_s(at)
+            target = max(target, min(int(seconds * s.rate), s.max_frames))
         for st in s.streams.values():
             pad, events = st.aligner.finish(target)
             self._write(s, st, [pad] if pad else [], events)
@@ -921,6 +994,7 @@ class Recorder:
                     slot.last_data_s = chunks[-1][2]
             s.clock.resume()
             now = s.clock.raw()
+            s.last_process_s = now
             for st in s.streams.values():
                 st.aligner.reset(now)
                 st.silent_since_ms = None
@@ -1004,6 +1078,9 @@ class Recorder:
             frames = self._repair_after_failed_stop(s, frames)
             self._emit(RecorderProblem(RecorderErrorCode.INTERNAL, "Writing the end of the recording failed; the last moments may be missing.", fatal=False))
         n = min(frames.values())
+        checked = [(st.kind, journal.peak_to_db(st.peak), st.had_device) for st in s.streams.values()]
+        for e in journal.silent_stream_events(checked, journal.frames_to_ms(n, s.rate), s.request.silence_threshold_db):
+            self._event(s, e.kind, e.stream, e.detail, e.t_ms)
         if s.events is not None:
             s.events.close()
         manifest = self._manifest(s, "stopped", frames=n, stop_reason=reason)

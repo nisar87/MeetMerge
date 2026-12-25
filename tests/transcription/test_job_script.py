@@ -390,3 +390,100 @@ def test_a_word_said_by_the_first_person_stays_with_them():
     # a complete short answer, and the last word of an unfinished sentence, are not first words of the next one
     assert _who_says([w(25.0, 25.6, " team."), w(26.1, 26.5, " Yes.")] + REST, turns)[0] == ("B", "team. Yes.")
     assert _who_says([w(25.0, 25.6, " the"), w(26.1, 26.5, " team")] + REST, turns)[0] == ("B", "the team")
+
+
+# ----------------------------------------------------------------------------- loudspeaker echo (SP-6)
+
+
+def spoken(start, text, step=0.4):
+    words = text.split()
+    return seg(start, start + step * len(words), text, [w(start + i * step, start + (i + 1) * step, " " + x) for i, x in enumerate(words)])
+
+
+SYSTEM = [spoken(0.0, "Can we ship the export by the end of March?"), spoken(10.0, "Thanks. That helps a lot."), spoken(20.0, "Okay.")]
+
+
+def texts(segments):
+    return [s["text"] for s in segments]
+
+
+def test_echo_lines_are_left_out_and_the_users_own_words_stay():
+    mic = [spoken(0.15, "can we ship the export by the end of March"), spoken(6.0, "Yes, we can do that."), spoken(10.2, "Thanks, that helps a lot")]
+    out, changed = job_script.remove_echo(SYSTEM, mic)
+    assert texts(out) == ["Yes, we can do that."] and changed == 2
+
+
+def test_own_words_inside_an_echo_line_become_a_line_of_their_own():
+    line = spoken(0.1, "Can we ship the export by the end of March? I think April is safer.")
+    out, changed = job_script.remove_echo(SYSTEM[:1], [line])
+    assert texts(out) == ["I think April is safer."] and changed == 1 and out[0]["start"] > 3.9
+
+
+def test_repeating_something_later_or_a_single_common_word_is_not_an_echo():
+    mic = [spoken(5.0, "Ship the export by the end of March, yes."), spoken(20.1, "Okay.")]
+    out, changed = job_script.remove_echo(SYSTEM, mic)
+    assert out == mic and changed == 0
+
+
+def test_a_single_word_is_an_echo_once_the_meeting_is_known_to_be_on_loudspeakers():
+    system = SYSTEM + [spoken(30.0, "Let us look at the budget")]
+    mic = [spoken(0.1, "Can we ship the export by the end of March?"), spoken(10.1, "Thanks. That helps a lot."), spoken(20.1, "Okay."),
+           spoken(30.1, "Let us look at the budget"), spoken(25.0, "Okay.")]
+    assert texts(job_script.remove_echo(system, mic)[0]) == ["Okay."]
+
+
+def test_echo_without_word_times_and_the_count_in_the_result():
+    system, mic = [seg(0.0, 4.0, "Can we ship the export by March?")], [seg(0.1, 4.1, "can we ship the export by March"), seg(6.0, 7.0, "Yes, sure.")]
+    stats = {}
+    r = job_script.build_result(params(), system, mic, None, False, "en", stats)
+    assert [(s["speaker"], s["text"]) for s in r["segments"]] == [("others", "Can we ship the export by March?"), ("me", "Yes, sure.")]
+    assert stats["echo_lines"] == 1
+
+
+# ----------------------------------------------------------------------------- a GPU that fails after loading
+
+
+def gpu_that_fails(monkeypatch):
+    loaded = []
+
+    def load(p, models_dir, model_path=None):
+        device = "cpu" if p["device"] == "cpu" else "cuda"
+        loaded.append(device)
+        return device, device, "int8" if device == "cpu" else "float16"
+
+    def transcribe(model, audio, p, on_fraction=None, is_cancelled=None):
+        if model == "cuda":
+            raise RuntimeError("Library cublas64_12.dll is not found or cannot be loaded")
+        return [seg(0.0, 1.0, "Hello.", [w(0.0, 1.0, " Hello.")])], "en"
+
+    monkeypatch.setattr(job_script, "load_whisper", load)
+    monkeypatch.setattr(job_script, "whisper_transcribe", transcribe)
+    monkeypatch.setattr(job_script, "_gpu_name", lambda: "GPU")
+    return loaded
+
+
+def test_a_gpu_error_while_transcribing_moves_the_work_to_the_cpu(job_dir, monkeypatch):
+    loaded = gpu_that_fails(monkeypatch)
+    r = job_script.run(params(device="auto", diarize=False), job_dir, job_dir / "out")
+    assert loaded == ["cuda", "cpu"]  # once, not again for the second stream
+    assert r["segments"] and r["stats"]["device"] == "cpu" and "cublas64_12" in r["stats"]["gpu_error"] and "gpu" not in r["stats"]
+
+
+def test_a_gpu_the_user_asked_for_reports_its_error(job_dir, monkeypatch):
+    gpu_that_fails(monkeypatch)
+    with pytest.raises(job_script.JobError, match="cublas64_12"):
+        job_script.run(params(device="cuda", diarize=False), job_dir, job_dir / "out")
+
+
+def test_without_the_nvidia_libraries_auto_never_starts_the_gpu(monkeypatch):
+    import types as pytypes
+
+    used = []
+    fake = pytypes.ModuleType("faster_whisper")
+    fake.WhisperModel = lambda name, **kw: used.append(kw["device"])
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake)
+    monkeypatch.setattr(job_script, "_cuda_count", lambda: 1)
+    monkeypatch.setattr(job_script, "_gpu_libraries_missing", lambda: "cublas64_12.dll")
+    assert job_script.load_whisper(params(device="auto"), None)[1] == "cpu" and used == ["cpu"]
+    monkeypatch.setattr(job_script, "_gpu_libraries_missing", lambda: "")
+    assert job_script.load_whisper(params(device="auto"), None)[1] == "cuda"

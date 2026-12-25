@@ -65,6 +65,9 @@ def panel_banners(model: RecorderModel, ctx: UiContext) -> list[tuple[str, str, 
         if model.device_notice is not None:
             stream, name = model.device_notice
             out.append(("device", "info", t("REC_INFO_DEVICE_CHANGED", stream=stream_word(stream), device=name), "", False))
+        for stream, (recorded, for_calls) in sorted(model.call_devices.items(), key=lambda i: i[0] != StreamKind.SYSTEM):
+            out.append((f"call_{stream.value}", "warn", t("REC_WARN_CALL_DEVICE", stream=stream_word(stream).lower(), recorded=recorded, device=for_calls),
+                        t("REC_WARN_SILENT_BTN"), False))
         if StreamKind.SYSTEM in model.silent:
             out.append(("silent_spk", "warn", t("REC_WARN_SILENT_SPK", duration=fmt.duration_words(model.silent[StreamKind.SYSTEM])),
                         t("REC_WARN_SILENT_BTN"), False))

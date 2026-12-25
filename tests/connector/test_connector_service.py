@@ -1,6 +1,7 @@
 """ConnectorService: Copy for AI, export through the service, setup guides, token handling, templates."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import tomllib
@@ -9,6 +10,9 @@ from pathlib import Path
 import pytest
 from connector_fakes import PRIVATE_WORD
 
+from meetmerge.connector import templates
+from meetmerge.connector.copy_for_ai import build_copy_text
+from meetmerge.contracts.settings import Settings
 from meetmerge.connector import create_connector_service
 from meetmerge.connector.setup_steps import build_setup_guides, find_claude_desktop_config, find_server_command
 from meetmerge.connector.templates import (
@@ -240,7 +244,7 @@ def test_server_command_falls_back_to_python_module(mr_home):
 def test_builtin_template_covers_what_the_owner_asked_for():
     body = DEFAULT_TEMPLATE_BODY
     headings = re.findall(r"^## (.+)$", body, flags=re.M)
-    assert headings == ["Overview", "Questions asked", "Requirements", "Decisions", "Action items", "Open points", "Passages to check in the audio"]
+    assert headings == ["Overview", "Questions asked", "Requirements", "Important discussion", "Decisions", "Action items", "Open points", "Passages to check in the audio"]
 
     def section(name: str) -> str:
         return body.split(f"## {name}\n", 1)[1].split("\n## ", 1)[0].lower()
@@ -248,6 +252,7 @@ def test_builtin_template_covers_what_the_owner_asked_for():
     assert "who asked" in section("Questions asked") and "answer" in section("Questions asked")
     assert "who stated it" in section("Requirements") and "deadline" in section("Requirements") and "number" in section("Requirements")
     assert "agreed" in section("Decisions")
+    assert "discussed at length" in section("Important discussion") and "where it ended" in section("Important discussion")
     assert "owner" in section("Action items") and "due date" in section("Action items")
     assert "without an answer or a decision" in section("Open points")
     assert "transcript may be wrong" in section("Passages to check in the audio")
@@ -256,8 +261,27 @@ def test_builtin_template_covers_what_the_owner_asked_for():
     assert "Do not guess" in intro and "exactly in this form: [0:12:34]" in intro
     # every example item carries a citation the app can turn into a link
     examples = [line for line in body.splitlines() if line.startswith("- ") and "## Overview" not in line and body.index(line) > body.index("## Overview")]
-    assert len(examples) == 6 and all(CITATION_RE.search(line) for line in examples)
+    assert len(examples) == 7 and all(CITATION_RE.search(line) for line in examples)
     assert "—" not in body and "–" not in body
+
+
+def test_the_template_of_an_earlier_version_is_brought_up_to_date_only_when_unedited(env, monkeypatch):
+    old = "The text of version 0.2.\n"
+    monkeypatch.setattr(templates, "_EARLIER_BODIES", {hashlib.sha256(old.strip().encode()).hexdigest()})
+    env.repo.save_template("default", "My name for it", "old", old, is_default=True)
+    assert install_builtin_templates(env.repo) is True
+    t = env.repo.get_template("default")
+    assert t.body == DEFAULT_TEMPLATE_BODY and t.name == "My name for it" and t.is_default and t.is_builtin
+    env.repo.save_template("default", "My name for it", "old", old + "One line of my own.", is_default=True)
+    assert install_builtin_templates(env.repo) is False
+    assert env.repo.get_template("default").body.endswith("my own.")
+
+
+def test_copy_for_ai_has_the_users_notes_with_a_template_only(env):
+    with_template = build_copy_text(env.repo, Settings(), env.ids.public)
+    assert "The user's own notes about this meeting:\n\nBring the price list." in with_template
+    assert with_template.index("Bring the price list.") < with_template.index("Transcript:")
+    assert "Bring the price list." not in build_copy_text(env.repo, Settings(), env.ids.public, "")
 
 
 def test_install_builtin_templates_is_safe_to_repeat(env, service):

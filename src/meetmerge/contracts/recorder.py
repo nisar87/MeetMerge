@@ -152,6 +152,24 @@ class DeviceChanged:
 
 
 @dataclass(frozen=True, slots=True)
+class CallDevice:
+    """Windows has two default devices: one for normal sound and one for calls. Sent when a stream follows the Windows
+    default and the device for calls is another one, and again with call_name='' when they no longer differ."""
+
+    stream: StreamKind
+    recorded_name: str
+    call_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class PcSlept:
+    """The PC was asleep during the recording. That time is left out; the recording goes on. Also in events.jsonl ('slept')."""
+
+    t_ms: int  # recorded time at which the PC fell asleep
+    seconds: int
+
+
+@dataclass(frozen=True, slots=True)
 class DiskLow:
     free_bytes: int
     will_stop: bool  # True: below the stop limit, the recorder is stopping safely now
@@ -173,7 +191,7 @@ class RecordingStopped:
     result: RecordingResult
 
 
-RecorderEvent = StateChanged | Levels | SilenceWarning | DeviceChanged | DiskLow | RecorderProblem | RecordingStopped
+RecorderEvent = StateChanged | Levels | SilenceWarning | DeviceChanged | CallDevice | PcSlept | DiskLow | RecorderProblem | RecordingStopped
 RecorderListener = Callable[[RecorderEvent], None]
 Unsubscribe = Callable[[], None]
 
