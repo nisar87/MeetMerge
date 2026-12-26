@@ -62,7 +62,7 @@ class Application(QObject):
         self.actions = MeetingActions(self.ctx)
         self.window = MainWindow(self.ctx, self.actions)
         self.tray = TrayController(self.ctx, self, show=show_tray)
-        self.tray.main_window_visible = lambda: self.window.isVisible() and not self.window.isMinimized()
+        self.tray.main_window_visible = self._window_in_front
         self.settings_window: SettingsWindow | None = None
         self.jobs_window: JobsWindow | None = None
         self.first_run: dialogs.FirstRunWindow | None = None
@@ -79,6 +79,10 @@ class Application(QObject):
         self.window.hidden_by_user.connect(self._on_window_hidden)
 
     # ---- start
+    def _window_in_front(self) -> bool:
+        """Only then are its banners seen: a window that is open behind the meeting program shows the user nothing."""
+        return self.window.isVisible() and not self.window.isMinimized() and self.window.isActiveWindow()
+
     def start(self, *, first_run: bool, in_tray: bool) -> None:
         self.ctx.refresh_devices()
         # Recovery and conversions can take a while: off the UI thread.

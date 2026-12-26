@@ -166,6 +166,10 @@ class PanelPopup(QWidget):
             super().keyPressEvent(event)
 
 
+# Stops the user did not ask for and that no other message tells about.
+STOPPED_BY_ITSELF = {"error": "TRAY_MSG_STOPPED_ERROR", "max_hours": "TRAY_MSG_STOPPED_MAX_HOURS"}
+
+
 class TrayController(QObject):
     def __init__(self, ctx: UiContext, parent: QObject | None = None, show: bool = True) -> None:
         super().__init__(parent)
@@ -320,7 +324,9 @@ class TrayController(QObject):
             self.notify(t("REC_ERR_STOPPED" if self._model.error_while_recording else "REC_ERR_OTHER"), warn=True, always=True)
 
     def _on_stored(self, event) -> None:
-        if event.stop_reason != "disk_full":
+        if event.stop_reason in STOPPED_BY_ITSELF:
+            self.notify(t(STOPPED_BY_ITSELF[event.stop_reason]), event.meeting_id, warn=True, always=True)
+        elif event.stop_reason != "disk_full":
             self.notify(t("TRAY_MSG_REC_SAVED", duration=fmt.duration_short(event.duration_ms)), event.meeting_id)
 
     def _on_job(self, change) -> None:

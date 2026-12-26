@@ -538,6 +538,9 @@ class MeetingPage(QWidget):
         for ev in d.events:
             if ev.kind == "disk_stop":
                 out.append(("disk_stop", "warn", t("MTG_BANNER_DISK_STOP", time=fmt.clock(ev.t_ms)), []))
+            elif ev.kind == "stopped" and (ev.detail or {}).get("reason") in ("error", "max_hours"):
+                key = "MTG_BANNER_STOP_ERROR" if ev.detail["reason"] == "error" else "MTG_BANNER_STOP_MAX_HOURS"
+                out.append(("stopped", "warn", t(key, time=fmt.clock(ev.t_ms)), []))
             elif ev.kind == "slept":
                 out.append(("slept", "warn", t("MTG_BANNER_SLEPT", duration=fmt.duration_words((ev.detail or {}).get("seconds") or 0), time=fmt.clock(ev.t_ms)), []))
             elif ev.kind == "silent_stream":

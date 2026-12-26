@@ -432,6 +432,8 @@ def test_recording_without_microphone(mr_home):
     rig.rec.subscribe(rig.events.append)
     rig.start()
     rig.run(3.0, mic=False)
+    told = [e for e in rig.events if isinstance(e, DeviceChanged)]
+    assert [(e.stream, e.new_name) for e in told] == [(MIC, "")], "told once, at the start"
     result = rig.rec.stop()
     a, b = assert_equal_files(rig, result)
     assert result.streams[1].had_device is False and result.streams[1].peak_db == -120.0

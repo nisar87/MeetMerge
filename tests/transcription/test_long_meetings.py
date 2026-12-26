@@ -293,3 +293,9 @@ def test_echo_lines_of_all_parts_are_added_up():
     r = merge([part([(0, "S1", "x")], None, echo_lines=2), part([(0, "S1", "y")], None), part([(0, "S1", "z")], None, echo_lines=3)])
     assert r.stats["echo_lines"] == 5
     assert "echo_lines" not in merge([part([(0, "S1", "x")], None)] * 2).stats
+
+
+def test_different_voices_in_two_parts_stay_two_people_with_the_standard_settings():
+    """The speaker setting inside one recording is loose. Between parts whole voice profiles are compared: that stays strict."""
+    parts = [part([(0, "S1", "a")], {"S1": [1.0, 0.0, 0.0]}), part([(0, "S1", "b")], {"S1": [0.4, 0.9165, 0.0]})]  # similarity 0.4
+    assert lm.merge_results(parts, [0, 10_000], duration_ms=20_000).speakers == ("S1", "S2")

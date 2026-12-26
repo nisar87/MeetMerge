@@ -612,14 +612,45 @@ def ensure_diarization_models(models_dir, segmentation_url, embedding_url):
 # ----------------------------------------------------------------------------- the two heavy steps
 
 
+LANGUAGE_LOOKS = 8
+
+
+def spoken_language(model, audio, other=None):
+    """The language of one stream, from up to 8 half minutes of speech spread over all of it; None when that fails.
+
+    Whisper alone looks at the first half minute only. A noisy start or an accent there would then put the whole
+    meeting into the wrong language. `other` is the language of the stream before this one: it decides when this
+    stream has little or unclear speech.
+    """
+    import numpy as np
+
+    try:
+        from faster_whisper.vad import collect_chunks, get_speech_timestamps
+
+        speech = np.concatenate(collect_chunks(audio, get_speech_timestamps(audio))[0])
+        size = 30 * TARGET_RATE
+        if len(speech) < TARGET_RATE:
+            return other
+        votes = {other: 1.0} if other else {}
+        last = max(0, len(speech) // size - 1)
+        for i in sorted({int(x) for x in np.linspace(0, last, LANGUAGE_LOOKS)}):
+            for name, sure in model.detect_language(speech[i * size:(i + 1) * size])[2]:
+                votes[name] = votes.get(name, 0.0) + float(sure)
+        return max(votes, key=votes.get)
+    except Exception:  # Whisper then decides by itself; a real fault of the model shows up there too
+        return None
+
+
 def whisper_transcribe(model, audio, params, on_fraction=None, is_cancelled=None):
     """Run faster-whisper on one stream. Returns (segments in seconds, language or None)."""
     language = str(params.get("language") or "auto").strip().lower()
     vocabulary = [str(v).strip() for v in (params.get("vocabulary") or []) if str(v).strip()]
     total = max(len(audio) / float(TARGET_RATE), 0.001)
+    if language in ("", "auto"):
+        language = spoken_language(model, audio, params.get("language_before")) or "auto"
     gen, info = model.transcribe(
         audio,
-        language=None if language in ("", "auto") else language,
+        language=None if language == "auto" else language,
         beam_size=int(params.get("beam_size") or 5),
         vad_filter=bool(params.get("vad_filter", True)),
         word_timestamps=bool(params.get("word_timestamps", True)),
@@ -641,8 +672,8 @@ def whisper_transcribe(model, audio, params, on_fraction=None, is_cancelled=None
     return segments, getattr(info, "language", None)
 
 
-def sherpa_diarize(audio, params, models_dir):
-    """Speaker turns of one stream with sherpa-onnx: [(start_s, end_s, speaker_int), ...]."""
+def sherpa_diarize(audio, params, models_dir, spoken=()):
+    """Speaker turns of one stream with sherpa-onnx: [(start_s, end_s, speaker_int), ...]. `spoken`: see refine_turns."""
     import sherpa_onnx
 
     seg_path, emb_path = ensure_diarization_models(models_dir, params.get("segmentation_url", ""), params.get("embedding_url", ""))
@@ -654,7 +685,7 @@ def sherpa_diarize(audio, params, models_dir):
         ),
         embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=emb_path, num_threads=threads),
         clustering=sherpa_onnx.FastClusteringConfig(
-            num_clusters=max_speakers if max_speakers > 0 else -1, threshold=float(params.get("cluster_threshold") or 0.5)
+            num_clusters=max_speakers if max_speakers > 0 else -1, threshold=float(params.get("cluster_threshold") or 0.8)
         ),
         min_duration_on=float(params.get("min_duration_on") or 0.3),
         min_duration_off=float(params.get("min_duration_off") or 0.5),
@@ -663,7 +694,253 @@ def sherpa_diarize(audio, params, models_dir):
         raise RuntimeError("the speaker model settings are not valid")
     diarizer = sherpa_onnx.OfflineSpeakerDiarization(config)
     result = diarizer.process(audio).sort_by_start_time()
-    return [(float(r.start), float(r.end), int(r.speaker)) for r in result]
+    turns = [(float(r.start), float(r.end), int(r.speaker)) for r in result]
+    del diarizer, result
+    return refine_turns(turns, voice_reader(audio, emb_path, threads), join=max_speakers <= 0, spoken=spoken)
+
+
+def voice_reader(audio, emb_path, threads):
+    """A function (start_s, end_s) -> voice vector of length 1 for that piece of the audio, or None when it is too short."""
+    import numpy as np
+    import sherpa_onnx
+
+    extractor = sherpa_onnx.SpeakerEmbeddingExtractor(sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=emb_path, num_threads=threads))
+
+    def read(start, end):
+        stream = extractor.create_stream()
+        stream.accept_waveform(TARGET_RATE, audio[int(start * TARGET_RATE): int(end * TARGET_RATE)])
+        stream.input_finished()
+        if not extractor.is_ready(stream):
+            return None
+        v = np.asarray(extractor.compute(stream), dtype=np.float64)
+        size = float(np.linalg.norm(v))
+        return v / size if np.isfinite(size) and size > 0 else None
+
+    return read
+
+
+# Second look at the speakers. The numbers were measured on real meetings with 1 to 4 people.
+JOIN_VOICES = 0.7  # labels at least this alike (cosine) are one person: usually 0.85 or more, two people at most 0.68
+JOIN_SHORT = 0.6  # enough when one of the two labels has little speech: a voice learned from little speech is less exact
+SHORT_SPEECH = 15.0  # seconds
+LOOK_SECONDS = 1.5  # length of the piece that is compared with every person ...
+LOOK_STEP = 0.5  # ... again after every step of this many seconds
+KEEP_BONUS = 0.1  # advantage of the person the first pass had chosen
+NEAR_BONUS = 0.1  # the same where the first pass heard nobody: advantage of the person who speaks nearest to that moment
+CHANGE_COST = 0.3  # a change of speaker must be this much better, so one unclear moment does not cut a sentence
+SPLIT_PIECE = 2.0  # seconds; shorter pieces are too unclear to start a group
+SPLIT_VOICES = 0.5  # a label with two groups of pieces less alike than this holds two people
+MIXED_SHARE = 0.03  # of all speech
+OWN_VOICE = 0.2  # a short label whose pieces are this much more like each other than like the other person is somebody else
+ONE_VOICE = 0.45  # pieces of a real person are 0.5 to 0.8 like the rest of that person; a label mixed from several people is below 0.4
+LOOK_ROUNDS = 2  # after each round the voices are learned again from the result
+SMALL_VOICE = 4.0  # a label with less clear speech than this (seconds) takes no words from others
+
+
+def spoken_runs(segments):
+    """Where Whisper heard words: [(start_s, end_s), ...]. Only runs of two or more words: the time of a lone word is often
+    wrong (it is placed in the silence before its sentence), see _give_lone_first_words_to_the_next_speaker."""
+    out = []
+    for seg in segments:
+        run = []
+        for w in list(seg.get("words") or []) + [None]:
+            if w is not None and (not run or float(w["start"]) - run[-1][1] < 0.3):
+                run.append((float(w["start"]), float(w["end"])))
+                continue
+            if len(run) >= 2 and run[-1][1] - run[0][0] >= 0.5:
+                out.append((run[0][0], run[-1][1]))
+            run = [] if w is None else [(float(w["start"]), float(w["end"]))]
+    return out
+
+
+def refine_turns(turns, voice, join=True, spoken=()):
+    """Joins the labels that are one person, then checks the speech, every half second, against the voice of every person.
+
+    The first pass compares very short pieces, so it often gives one person several labels and misses short remarks inside
+    somebody else's turn. `voice(start, end)` returns a vector of length 1, or None. With join=False the number of speakers
+    stays (the user fixed it). `spoken` are times with words, from Whisper: the first pass misses quiet speech, and there
+    the voice is checked too. Returns turns that do not overlap; without usable voices the turns come back unchanged."""
+    import numpy as np
+
+    pieces, vectors = [], []
+    for start, end, spk in clear_turns(turns):
+        count = max(1, int(np.ceil((end - start) / 6.0)))
+        for i in range(count):
+            a, b = start + (end - start) * i / count, start + (end - start) * (i + 1) / count
+            v = voice(a, b) if b - a >= 0.4 else None
+            if v is not None:
+                pieces.append((a, b, spk))
+                vectors.append(v)
+    if not pieces:
+        return turns
+    vectors = np.stack(vectors)
+    length = np.array([b - a for a, b, _s in pieces])
+    names = sorted({s for _a, _b, s in turns})
+    label = np.array([names.index(s) for _a, _b, s in pieces])
+    renamed = list(range(len(names)))  # first-pass label -> label after joining
+
+    def people():
+        out = {}
+        for k in sorted(set(label.tolist())):
+            mine = label == k
+            v = (vectors[mine] * length[mine][:, None]).sum(0)
+            out[k] = (v / max(float(np.linalg.norm(v)), 1e-9), float(length[mine].sum()))
+        return out
+
+    def own_likeness(k):
+        """How much the pieces of a label are like the rest of the same label; None with one piece only."""
+        mine = np.flatnonzero(label == k)
+        if len(mine) < 2:
+            return None
+        weighted = vectors[mine] * length[mine][:, None]
+        rest = weighted.sum(0)[None, :] - weighted
+        alike = (vectors[mine] * rest).sum(1) / np.maximum(np.linalg.norm(rest, axis=1), 1e-9)
+        return float(np.average(alike, weights=length[mine]))
+
+    def has_own_voice(k, other):
+        """True when the pieces of label k are clearly more like each other than like the voice `other`."""
+        own, mine = own_likeness(k), label == k
+        return own is not None and own - float(np.average(vectors[mine] @ other, weights=length[mine])) > OWN_VOICE
+
+    def join_same_voices():
+        while join:
+            who = people()
+            keys = list(who)
+            if len(keys) < 2:
+                return
+            m = np.stack([who[k][0] for k in keys])
+            short = np.array([who[k][1] < SHORT_SPEECH for k in keys])
+            needed = np.where(short[:, None] | short[None, :], JOIN_SHORT, JOIN_VOICES)
+            for i, j in zip(*np.nonzero(np.triu((m @ m.T >= needed) & (needed < JOIN_VOICES), 1))):
+                if any(short[x] and has_own_voice(keys[x], m[y]) for x, y in ((i, j), (j, i))):
+                    needed[i, j] = JOIN_VOICES
+            spare = np.triu(m @ m.T - needed + 9.0, 1) - 9.0  # by how much a pair is more alike than needed; each pair once
+            a, b = np.unravel_index(int(spare.argmax()), spare.shape)
+            if spare[a, b] < 0:
+                return
+            label[label == keys[b]] = keys[a]
+            for i, k in enumerate(renamed):
+                if k == keys[b]:
+                    renamed[i] = keys[a]
+
+    def is_mixed(k, seconds):
+        """True for a label that is no person, only unclear moments of several. Never for one with a fair share of the
+        speech: in a short recording the few pieces of a real person are not much like each other either."""
+        own = own_likeness(k)
+        return join and own is not None and own < ONE_VOICE and seconds < MIXED_SHARE * float(length.sum())
+
+    def split_different_voices():
+        """The first pass puts people who speak only a few times under one label. Both groups need a fair share of the speech."""
+        enough = max(SMALL_VOICE, MIXED_SHARE * float(length.sum()))
+        todo = sorted(set(label.tolist())) if join else []
+        while todo:
+            k = todo.pop()
+            mine = np.flatnonzero(label == k)
+            clear = mine[length[mine] >= SPLIT_PIECE]
+            if len(clear) < 2:
+                continue
+            alike = vectors[clear] @ vectors[clear].T
+            centers = vectors[clear[list(np.unravel_index(int(alike.argmin()), alike.shape))]]
+            for _ in range(5):
+                group = (vectors[mine] @ centers.T).argmax(1)
+                sums = [(vectors[mine[group == g]] * length[mine[group == g]][:, None]).sum(0) for g in (0, 1)]
+                centers = np.stack([v / max(float(np.linalg.norm(v)), 1e-9) for v in sums])
+            if min(float(length[mine[group == g]].sum()) for g in (0, 1)) >= enough and float(centers[0] @ centers[1]) < SPLIT_VOICES:
+                split.add(k)
+                new = len(renamed)
+                renamed.append(new)
+                names.append(max(names) + 1)
+                label[mine[group == 1]] = new
+                todo += [k, new]
+
+    split = set()  # for these the first pass gives no hint who speaks
+    split_different_voices()
+    join_same_voices()
+    for _ in range(3):
+        who = people()
+        big = [k for k, (_v, seconds) in who.items() if seconds >= SMALL_VOICE and not is_mixed(k, seconds)] or list(who)
+        alike = vectors @ np.stack([who[k][0] for k in big]).T
+        best = alike.argmax(1)
+        for i in range(len(label)):
+            own = alike[i, big.index(label[i])] if label[i] in big else -9.0
+            if alike[i, best[i]] > own + 0.05:
+                label[i] = big[best[i]]
+        join_same_voices()
+
+    who = people()
+    keys = list(who)
+    voices = np.stack([who[k][0] for k in keys])
+    speech = []  # the stretches in which anybody speaks
+    for start, end in sorted([(a, b) for a, b, _s in turns] + [(float(a), float(b)) for a, b in spoken if b > a]):
+        if speech and start <= speech[-1][1]:
+            speech[-1][1] = max(speech[-1][1], end)
+        else:
+            speech.append([start, end])
+    first = sorted(((s, e, -1 if names.index(k) in split else renamed[names.index(k)]) for s, e, k in turns), key=lambda x: x[0])
+    known = [x for x in first if x[2] in who]
+    known_starts = [x[0] for x in known]
+    looks, begin = [], 0  # per stretch: (start, step, voice vectors, what the first pass said)
+    for start, end in speech:
+        while begin < len(first) and first[begin][1] < start:
+            begin += 1
+        here = []
+        for x in first[begin:]:
+            if x[0] > end:
+                break
+            here.append(x)
+        count = max(1, int(round((end - start) / LOOK_STEP)))
+        step = (end - start) / count
+        seen, said = np.zeros((count, vectors.shape[1])), np.zeros((count, len(keys)))
+        for n in range(count):
+            middle = start + (n + 0.5) * step
+            a = max(start, min(middle - LOOK_SECONDS / 2, end - LOOK_SECONDS))
+            b = min(end, a + LOOK_SECONDS)
+            v = voice(a, b) if b - a >= 0.4 else None
+            if v is not None:
+                seen[n] = v
+            for s, e, k in here:
+                if s <= middle <= e and k in who:
+                    said[n, keys.index(k)] = KEEP_BONUS
+            if known and not any(s <= middle <= e for s, e, _k in here):  # words where the first pass heard nobody
+                i = bisect.bisect_left(known_starts, middle)
+                near = min(known[max(0, i - 3):i + 1], key=lambda x: max(x[0] - middle, middle - x[1], 0.0))
+                said[n, keys.index(near[2])] = NEAR_BONUS
+        looks.append((start, step, seen, said))
+
+    for again in range(LOOK_ROUNDS):
+        paths = [_best_path(seen @ voices.T + said) for _start, _step, seen, said in looks]
+        if again + 1 < LOOK_ROUNDS:
+            everything, chosen = np.concatenate([x[2] for x in looks]), np.concatenate(paths)
+            for k in range(len(keys)):
+                v = everything[chosen == k].sum(0)
+                if (chosen == k).sum() * LOOK_STEP >= SMALL_VOICE:
+                    voices[k] = v / max(float(np.linalg.norm(v)), 1e-9)
+
+    out = []
+    for (start, step, _seen, _said), path in zip(looks, paths):
+        for n, k in enumerate(path):
+            spk = names[keys[k]]
+            if out and out[-1][2] == spk and abs(out[-1][1] - (start + n * step)) < 1e-6:
+                out[-1] = (out[-1][0], start + (n + 1) * step, spk)
+            else:
+                out.append((start + n * step, start + (n + 1) * step, spk))
+    return out
+
+
+def _best_path(score):
+    """The best column for every row, when each change of column costs CHANGE_COST (Viterbi)."""
+    import numpy as np
+
+    total, back = score[0].copy(), []
+    for row in score[1:]:
+        top = int(total.argmax())
+        stay = total >= total[top] - CHANGE_COST
+        back.append(np.where(stay, np.arange(len(row)), top))
+        total = np.where(stay, total, total[top] - CHANGE_COST) + row
+    path = [int(total.argmax())]
+    for b in reversed(back):
+        path.append(int(b[path[-1]]))
+    return np.array(path[::-1])
 
 
 def speaker_profiles(audio, turns, params, models_dir):
@@ -818,11 +1095,12 @@ def run(params, in_dir, out_dir, report=None, models_dir=None, model_path=None, 
                 tell("transcribing", share * (base + f * seconds[stream]) / total_seconds)
 
             tell("transcribing", share * base / total_seconds)
+            heard = dict(params, language_before=languages.get("system"))
             if transcribe_fn is not None:
                 segs, lang = transcribe_fn(audio[stream], stream, params, on_fraction)
             else:
                 try:
-                    segs, lang = whisper_transcribe(model, audio[stream], params, on_fraction, is_cancelled)
+                    segs, lang = whisper_transcribe(model, audio[stream], heard, on_fraction, is_cancelled)
                 except JobCancelled:
                     raise
                 except Exception as e:
@@ -834,7 +1112,7 @@ def run(params, in_dir, out_dir, report=None, models_dir=None, model_path=None, 
                     stats.pop("gpu", None)
                     model = None
                     model, stats["device"], stats["compute_type"] = load_whisper(dict(params, device="cpu"), models_dir, model_path)
-                    segs, lang = whisper_transcribe(model, audio[stream], params, on_fraction, is_cancelled)
+                    segs, lang = whisper_transcribe(model, audio[stream], heard, on_fraction, is_cancelled)
             segments[stream] = list(segs)
             if lang:
                 languages[stream] = str(lang)
@@ -850,7 +1128,7 @@ def run(params, in_dir, out_dir, report=None, models_dir=None, model_path=None, 
                 if diarize_fn is not None:
                     turns = list(diarize_fn(audio["system"], params))
                 else:
-                    turns = sherpa_diarize(audio["system"], params, models_dir)
+                    turns = sherpa_diarize(audio["system"], params, models_dir, spoken_runs(segments["system"]))
                 diarized = bool(turns)
                 if not turns:
                     stats["diarization_error"] = "no speaker turns were found"

@@ -166,8 +166,8 @@ class RecorderModel(QObject):
 
     @property
     def needs_look(self) -> bool:
-        """Tray state 'Recording, needs a look': a silence or disk warning is showing."""
-        return self.state == UI_RECORDING and (bool(self.silent) or self.disk_low_bytes is not None)
+        """Tray state 'Recording, needs a look': a silence, lost device or disk warning is showing."""
+        return self.state == UI_RECORDING and (bool(self.silent) or bool(self.lost_streams) or self.disk_low_bytes is not None)
 
     @property
     def has_error(self) -> bool:

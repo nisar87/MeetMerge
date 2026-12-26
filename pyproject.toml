@@ -1,6 +1,6 @@
 [project]
 name = "meetmerge"
-version = "0.3.0"
+version = "0.3.1"
 description = "Records meetings from the PC's own audio, transcribes them locally or on a remote GPU, and serves them to AI assistants over MCP."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

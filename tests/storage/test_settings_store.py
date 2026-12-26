@@ -214,3 +214,37 @@ def test_settings_from_dict_ignores_unknown_and_reports_wrong_types():
     s = settings_from_dict({"general": {"user_name": "X", "nope": 1}, "engine": {"local": {"beam_size": "five"}}, "zzz": {}}, problems)
     assert s.general.user_name == "X" and s.engine.local.beam_size == 5 and len(problems) == 1 and "engine.local.beam_size" in problems[0]
     assert settings_from_dict(settings_to_dict(Settings())) == Settings()
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("version = 1\n[diarization]\ncluster_threshold = 0.5\n", "new default"),  # written by 0.3.0, never chosen
+    ("[diarization]\ncluster_threshold = 0.5\n", "new default"),
+    ("version = 1\n[diarization]\ncluster_threshold = 0.65\n", 0.65),  # the user's own value
+    ("version = 2\n[diarization]\ncluster_threshold = 0.5\n", 0.5),  # chosen after the upgrade
+    ("version = 1\n", "new default"),
+])
+def test_the_old_speaker_default_is_upgraded_and_a_chosen_value_stays(paths, text, expected):
+    paths.settings_file.parent.mkdir(parents=True, exist_ok=True)
+    paths.settings_file.write_text(text + "[general]\nuser_name = 'Alex'\n", encoding="utf-8")
+    store = open_settings_store(paths)
+    s = store.load()
+    want = Settings().diarization.cluster_threshold if expected == "new default" else expected
+    assert (s.diarization.cluster_threshold, s.version, s.general.user_name) == (want, Settings().version, "Alex")
+    assert store.last_load_problem() is None
+    store.save(s)
+    again = open_settings_store(paths).load()
+    assert again == s and tomlkit.parse(paths.settings_file.read_text(encoding="utf-8"))["version"] == Settings().version
+
+
+def test_the_old_cancel_command_that_stopped_every_job_is_replaced():
+    from meetmerge.contracts.settings import GPU_JOB_PRESET_CANCEL, GPU_JOB_PRESET_CANCEL_V1
+    from meetmerge.storage.settings_store import _upgrade
+
+    s = Settings(version=1)
+    s.engine.remote.cancel_command = GPU_JOB_PRESET_CANCEL_V1
+    _upgrade(s)
+    assert s.engine.remote.cancel_command == GPU_JOB_PRESET_CANCEL
+    own = Settings(version=1)
+    own.engine.remote.cancel_command = "my-stop"
+    _upgrade(own)
+    assert own.engine.remote.cancel_command == "my-stop"

@@ -106,7 +106,7 @@ class RecordingResult:
     duration_ms: int  # recorded time, pauses excluded
     streams: tuple[StreamFile, ...]  # always two: SYSTEM then MIC
     events: tuple[MeetingEvent, ...]
-    stop_reason: str  # 'user' | 'disk_full' | 'max_hours' | 'process_died' | 'recovered'
+    stop_reason: str  # 'user' | 'disk_full' | 'error' | 'max_hours' | 'process_died' | 'recovered'
     was_recovered: bool = False
     is_final: bool = False  # True after finalize (FLAC); False while the files are still .wav
 

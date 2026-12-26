@@ -217,7 +217,10 @@ class AppServices:
             self.connector.install_builtin_templates()
         except Exception:  # noqa: BLE001
             log.exception("builtin templates could not be installed")
-        self._recover_interrupted(report)
+        try:
+            self._recover_interrupted(report)
+        except Exception:  # noqa: BLE001 - one bad meeting must not stop the transcription of all others
+            log.exception("recovering interrupted recordings failed; the next start tries again")
         self.queue.start()
         try:
             n = self.storage_ops.run_retention(self.repo, self.settings())

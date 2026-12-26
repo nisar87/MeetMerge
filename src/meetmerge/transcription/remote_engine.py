@@ -230,14 +230,14 @@ class RemoteJobEngine:
 
     # ---------------------------------------------------------------- running the command
 
-    def _stop_command(self, proc: subprocess.Popen) -> None:
+    def _stop_command(self, proc: subprocess.Popen, job_dir: Path) -> None:
         """End the remote command so that it can switch its GPU off (section 8.5)."""
         if proc.poll() is not None:
             return
         cancel = self._settings.engine.remote.cancel_command.strip()
         if cancel:
             try:
-                subprocess.run(shlex.split(cancel, posix=True), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                subprocess.run(shlex.split(cancel, posix=True), cwd=str(job_dir), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                timeout=20, creationflags=_NO_WINDOW)
             except (OSError, ValueError, subprocess.SubprocessError) as e:
                 log.warning("remote cancel command failed: %s", e)
@@ -297,7 +297,7 @@ class RemoteJobEngine:
             results.append(done)
         return long_meetings.merge_results(
             results, [start for start, _end in parts], duration_ms=request.duration_ms,
-            min_similarity=1.0 - float(self._settings.diarization.cluster_threshold), max_speakers=request.max_speakers,
+            max_speakers=request.max_speakers,
         )
 
     def _parts_key(self, request: TranscriptionRequest) -> str:
@@ -400,14 +400,14 @@ class RemoteJobEngine:
                     del output[:-200]
                     if BUSY_TEXT in line.lower():
                         if self.fail_if_busy:
-                            self._stop_command(proc)
+                            self._stop_command(proc, job_dir)
                             raise EngineError(ReasonCode.REMOTE_BUSY, line.strip())
                         on_progress(Progress(JobStage.WAITING_GPU, None, ReasonCode.REMOTE_BUSY.value))
             if is_cancelled():
-                self._stop_command(proc)
+                self._stop_command(proc, job_dir)
                 raise EngineError(ReasonCode.CANCELLED)
             if time.monotonic() > deadline:
-                self._stop_command(proc)
+                self._stop_command(proc, job_dir)
                 raise EngineError(ReasonCode.REMOTE_TIMEOUT, f"the command did not finish within {int(limit // 60)} minutes")
         code = proc.wait()
         log.info("remote command ended with exit code %s", code)

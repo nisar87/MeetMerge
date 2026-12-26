@@ -389,6 +389,8 @@ class Recorder:
             log.warning("recording without a microphone (%s)", "none found" if not mic_id else "could not be opened")
             if mic_id:
                 self._emit(RecorderProblem(RecorderErrorCode.DEVICE_OPEN_FAILED, "The microphone could not be opened; recording continues without it.", fatal=False))
+            # told like a microphone lost later: a user who speaks must not learn it after the meeting
+            self._emit(DeviceChanged(StreamKind.MIC, "", "", 0))
         else:
             self._attach(streams[StreamKind.MIC], mic_slot)
         try:

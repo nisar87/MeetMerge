@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
-SETTINGS_VERSION = 1
+SETTINGS_VERSION = 2  # 2: a new default for diarization.cluster_threshold (the old one stood in every saved file)
 
 SECRET_MCP_HTTP_TOKEN = "mcp_http_token"
 SECRET_SUMMARY_API_KEY = "summary_api_key"
@@ -27,7 +27,10 @@ DEVICE_FOLLOW_DEFAULT = ""  # empty device id = follow the Windows default (REC-
 # Preset "Google Colab L4 via gpu-job". Split into arguments with shlex (posix rules), run WITHOUT a shell,
 # with the job folder as working directory. All paths in it are relative file names without spaces.
 GPU_JOB_PRESET_ID = "gpu-job-colab"
-GPU_JOB_PRESET_CANCEL = "wsl pkill -INT -f .local/bin/gpu-job"
+# Stops only the gpu-job that was started in the same folder (the command runs in the job folder): other projects may have
+# their own. "[.]" keeps the search from finding itself.
+GPU_JOB_PRESET_CANCEL = "wsl -e sh -c 'for p in $(pgrep -f [.]local/bin/gpu-job); do [ /proc/$p/cwd -ef . ] && kill -INT $p; done'"
+GPU_JOB_PRESET_CANCEL_V1 = "wsl pkill -INT -f .local/bin/gpu-job"  # up to 0.3.0: stopped every gpu-job on the PC
 GPU_JOB_PRESET_COMMAND = "wsl ~/.local/bin/gpu-job --max {minutes} --gpu {gpu} {inputs} {pips} --out {out} {job}"
 REMOTE_PLACEHOLDERS = ("{minutes}", "{gpu}", "{inputs}", "{pips}", "{out}", "{job}", "{model}")
 REMOTE_REQUIRED_PLACEHOLDERS = ("{inputs}", "{out}", "{job}")
@@ -111,7 +114,7 @@ class RemoteEngineSettings:  # [engine.remote]   (TR-4)
     timeout_exit_codes: list[int] = field(default_factory=lambda: [124, 137])
     part_minutes: int = 0  # longer meetings are sent as several jobs of this length. 0 = three quarters of max_minutes
     extra_wait_minutes: int = 250  # the command may wait for its turn (gpu-job waits up to 4 h) before we kill it
-    cancel_command: str = "wsl pkill -INT -f .local/bin/gpu-job"  # run when a remote job is cancelled, so the tool can switch its GPU off. '' = just end the process
+    cancel_command: str = GPU_JOB_PRESET_CANCEL  # run when a remote job is cancelled, so the tool can switch its GPU off. '' = just end the process
 
 
 @dataclass(slots=True)
@@ -130,7 +133,7 @@ class DiarizationSettings:  # [diarization]   (SP-2). Models download without an
         "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
         "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
     )
-    cluster_threshold: float = 0.5  # smaller = more speakers. Used when max_speakers is 0
+    cluster_threshold: float = 0.8  # smaller = more speakers. Used when max_speakers is 0. Only the first pass: job_script.refine_turns then joins the labels of one person
     min_duration_on: float = 0.3
     min_duration_off: float = 0.5
     threads: int = 0  # 0 = same rule as engine.local.cpu_threads

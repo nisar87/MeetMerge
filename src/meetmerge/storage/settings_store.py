@@ -26,7 +26,11 @@ from ..contracts.paths import AppPaths
 from ..contracts.settings import (
     ENGINE_LOCAL,
     ENGINE_REMOTE,
+    GPU_JOB_PRESET_CANCEL,
+    GPU_JOB_PRESET_CANCEL_V1,
     REMOTE_REQUIRED_PLACEHOLDERS,
+    SETTINGS_VERSION,
+    DiarizationSettings,
     Settings,
 )
 
@@ -116,6 +120,16 @@ def settings_from_dict(data: dict[str, Any], problems: list[str] | None = None) 
     s = Settings()
     _fill(s, data, "", problems if problems is not None else [])
     return s
+
+
+def _upgrade(s: Settings) -> None:
+    """Bring settings saved by an older version up to date. A file holds every key, so an old default stands in it like a
+    choice: only a value that is still exactly the old default is replaced. The file itself changes at the next save."""
+    if s.version < 2 and s.diarization.cluster_threshold == 0.5:
+        s.diarization.cluster_threshold = DiarizationSettings().cluster_threshold
+    if s.version < 2 and s.engine.remote.cancel_command == GPU_JOB_PRESET_CANCEL_V1:
+        s.engine.remote.cancel_command = GPU_JOB_PRESET_CANCEL
+    s.version = max(s.version, SETTINGS_VERSION)
 
 
 # ------------------------------------------------------------------ validation
@@ -274,6 +288,9 @@ class TomlSettingsStore:
                 return self._handle_broken(e)
             problems: list[str] = []
             s = settings_from_dict(data, problems)
+            if "version" not in data:
+                s.version = 1
+            _upgrade(s)
             invalid = validate_settings(s)
             if invalid:
                 # A value outside its range: use the default for that one key, keep the rest.

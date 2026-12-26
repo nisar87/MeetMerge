@@ -1293,7 +1293,7 @@ Rules for all text:
 | `REC_ERR_FOLDER` | Recording could not start because the data folder cannot be written to. Check the folder in Settings, Storage. |
 | `REC_ERR_OTHER` | Recording could not start. Try again. If it happens again, restart the app. |
 | `REC_ERR_STOPPED` | Recording stopped because of a problem. The audio up to that moment is saved. Press Start recording to continue in a new meeting. |
-| `REC_WARN_MIC_ONLY_LOST` | The microphone was disconnected. Recording of the meeting sound continues. |
+| `REC_WARN_MIC_ONLY_LOST` | No microphone is working, so you are not being recorded. The meeting sound still is. Connect a microphone, or choose one in Settings. |
 | `REC_WARN_SPK_ONLY_LOST` | No speaker device is connected. Recording of your microphone continues. |
 | `TRAY_MSG_REC_STARTED` | Recording started. |
 | `TRAY_MSG_REC_SAVED` | Recording saved: {duration}. Transcription starts by itself. |

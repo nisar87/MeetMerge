@@ -350,6 +350,44 @@ def test_mixed_language_setting_is_passed_to_whisper_as_auto_detect(job_dir):
     assert m.kw["language"] == "de" and m.kw["hotwords"] is None
 
 
+class LanguageModel:
+    """Says what it hears from the loudness of the half minute it gets."""
+    def __init__(self, heard):
+        self.heard = heard
+
+    def detect_language(self, audio):
+        votes = self.heard[int(round(float(audio[0])))]
+        return votes[0][0], votes[0][1], votes
+
+
+@pytest.fixture
+def all_is_speech(monkeypatch):
+    import faster_whisper.vad as vad
+
+    monkeypatch.setattr(vad, "get_speech_timestamps", lambda a: None)
+    monkeypatch.setattr(vad, "collect_chunks", lambda a, c: ([a], []))
+
+
+def half_minutes(*values):
+    return np.concatenate([np.full(30 * 16000, v, np.float32) for v in values])
+
+
+def test_an_unclear_start_does_not_decide_the_language_of_the_meeting(all_is_speech):
+    m = LanguageModel({0: [("nl", 0.96), ("en", 0.03)], 1: [("en", 0.8), ("nl", 0.15)]})
+    assert job_script.spoken_language(m, half_minutes(0, 1, 1, 1)) == "en"
+
+
+def test_little_speech_in_the_microphone_takes_the_language_of_the_meeting(all_is_speech):
+    m = LanguageModel({0: [("nl", 0.6), ("en", 0.3)], 1: [("ur", 0.9), ("en", 0.05)]})
+    assert job_script.spoken_language(m, half_minutes(0), other="en") == "en"
+    assert job_script.spoken_language(m, half_minutes(1, 1, 1), other="en") == "ur"  # clear and long: its own
+    assert job_script.spoken_language(m, np.zeros(100, np.float32), other="en") == "en"
+
+
+def test_when_the_language_check_fails_whisper_decides():
+    assert job_script.spoken_language(object(), half_minutes(1)) is None
+
+
 def test_speaker_model_download_refuses_plain_http_and_unsafe_archives(mr_home):
     with pytest.raises(job_script.JobError) as e:
         job_script.ensure_diarization_models(str(mr_home / "models"), "http://example.invalid/seg.tar.bz2", "https://example.invalid/e.onnx")

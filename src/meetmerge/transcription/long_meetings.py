@@ -24,6 +24,8 @@ from pathlib import Path
 from ..contracts.engines import result_from_json, result_to_json
 from ..contracts.types import RESULT_SCHEMA_VERSION, Segment, TranscriptResult
 
+SAME_VOICE = 0.6  # voices of two parts at least this similar (cosine) are one person. Not diarization.cluster_threshold: that
+# one compares short pieces of speech, which differ much more than the profiles of whole parts
 PROFILES_KEY = "speaker_profiles"  # in stats of a part's result; never in the final transcript
 AUTO_SHARE = 0.75  # part length = this share of the job's time limit, when the user has not chosen one
 MIN_PART_MS = 60_000
@@ -127,7 +129,7 @@ def _unit(vector: list[float]) -> list[float]:
     return [v / size for v in vector] if size > 0 else vector
 
 
-def match_speakers(parts: list[TranscriptResult], *, min_similarity: float, max_speakers: int = 0) -> dict[tuple[int, str], int]:
+def match_speakers(parts: list[TranscriptResult], *, min_similarity: float = SAME_VOICE, max_speakers: int = 0) -> dict[tuple[int, str], int]:
     """(part index, speaker name in that part) -> number of the person, for every separated speaker.
 
     Speakers of different parts are joined when their voices are similar enough, the most similar first. Two
@@ -173,7 +175,7 @@ def match_speakers(parts: list[TranscriptResult], *, min_similarity: float, max_
     return {member: number for number, g in enumerate(groups) for member in g["members"]}
 
 
-def merge_results(parts: list[TranscriptResult], starts_ms: list[int], *, duration_ms: int, min_similarity: float,
+def merge_results(parts: list[TranscriptResult], starts_ms: list[int], *, duration_ms: int, min_similarity: float = SAME_VOICE,
                   max_speakers: int = 0) -> TranscriptResult:
     """One result for the whole meeting: times moved to the meeting's clock, speakers numbered S1, S2, ... by first appearance."""
     person = match_speakers(parts, min_similarity=min_similarity, max_speakers=max_speakers)

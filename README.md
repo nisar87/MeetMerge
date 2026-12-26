@@ -82,7 +82,12 @@ The remote engine runs a command that you can change in Settings, Transcription,
 
 More than 500 automated tests run on every change. With 30 minutes of computer-made speech, Whisper `large-v3` on a Colab T4 missed 1 of 3,528 words, and 1.3 % of the words were given to the wrong speaker. Most of those mistakes have since been fixed.
 
-Not tested yet: real people talking, mixed languages, and a real meeting of 3 hours. Expect more mistakes there than with clean computer voices.
+Real people are harder. On 18 recorded meetings of the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) (CC BY 4.0), each with four people who mostly are not native English speakers:
+
+- **Who spoke:** 95 to 99 % of the words went to the right person in 16 meetings. In the other two, full of quick remarks of a few words, it was 91 and 94 %. Words spoken while two people talk at once are not counted here. Recordings of only 2 to 4 minutes are less exact: 92 % on average, and somebody who says little can be missed.
+- **What was said:** with the `small` model on a PC, 11 to 23 % of the words were wrong or missing while one person was speaking (9 meetings measured), and about half when several spoke at once. Check names, numbers and decisions against the sound.
+
+Not tested yet: mixed languages in one meeting, and a real meeting of 3 hours.
 
 ## Remove the app
 
@@ -112,8 +117,8 @@ Tests must set `MEETMERGE_HOME` to a folder inside `.tmp/` (the test fixtures do
 **To publish a new version**, change `version` in `pyproject.toml`, run `uv lock`, commit, and push a tag with the same number:
 
 ```powershell
-git tag v0.3.0
-git push origin main v0.3.0
+git tag v0.3.1
+git push origin main v0.3.1
 ```
 
 GitHub then runs the tests and publishes the release. Installed copies show the Update button the next time they look.

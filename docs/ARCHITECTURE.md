@@ -473,7 +473,7 @@ File: `<data folder>/settings.toml`. Every key, type and default (generated from
 
 | Key (`table.key`) | Type | Default | Meaning |
 |---|---|---|---|
-| `version` | int | `1` | Settings file format version |
+| `version` | int | `2` | Settings file format version |
 | `general.user_name` | str | `"Me"` | SP-1 |
 | `general.start_with_windows` | bool | `false` | UI-7. Off by default: the app must not change Windows by itself |
 | `general.theme` | str | `"dark"` | 'dark' / 'light' / 'system' (D-12) |
@@ -530,12 +530,12 @@ File: `<data folder>/settings.toml`. Every key, type and default (generated from
 | `engine.remote.timeout_exit_codes` | list[int] | `[124, 137]` |  |
 | `engine.remote.part_minutes` | int | `0` | 0..600. A longer meeting is sent as several jobs of this length (section 9.5). 0 = three quarters of `max_minutes` |
 | `engine.remote.extra_wait_minutes` | int | `250` | the command may wait for its turn (gpu-job waits up to 4 h) before we kill it |
-| `engine.remote.cancel_command` | str | `"wsl pkill -INT -f .local/bin/gpu-job"` | run when a remote job is cancelled, so the tool can switch its GPU off. '' = just end the process |
+| `engine.remote.cancel_command` | str | the gpu-job started in this job folder (`GPU_JOB_PRESET_CANCEL`) | run in the job folder when a remote job is cancelled, so the tool can switch its GPU off. '' = just end the process |
 | `engine.speech_api.base_url` | str | `""` |  |
 | `engine.speech_api.model` | str | `""` |  |
 | `diarization.segmentation_url` | str | `"…sherpa-onnx-pyannote-segmentation-3-0.tar.bz2"` | pyannote-segmentation-3.0 as ONNX, GitHub release file, no token |
 | `diarization.embedding_url` | str | `"…eaker_speech_campplus_sv_en_voxceleb_16k.onnx"` | Speaker embedding model, GitHub release file, no token |
-| `diarization.cluster_threshold` | float | `0.5` | smaller = more speakers. Used when max_speakers is 0 |
+| `diarization.cluster_threshold` | float | `0.8` | smaller = more speakers. Used when max_speakers is 0. Was `0.5` up to 0.3.0; a file that still has the old default is upgraded when it is read |
 | `diarization.min_duration_on` | float | `0.3` |  |
 | `diarization.min_duration_off` | float | `0.5` |  |
 | `diarization.threads` | int | `0` | 0 = same rule as engine.local.cpu_threads |
@@ -829,7 +829,7 @@ with `MEETMERGE_HOME` set, `BELOW_NORMAL_PRIORITY_CLASS`, `CREATE_NO_WINDOW`, `C
 
 ### 8.5 Cancel and shutdown
 
-Local worker: terminate the process. Remote worker: first run `engine.remote.cancel_command` if set (preset: `wsl pkill -INT -f .local/bin/gpu-job`, which lets gpu-job run its own "switch the GPU off" step), wait up to 30 s for the command to end, then terminate. **Not verified:** see risk R-4.
+Local worker: terminate the process. Remote worker: first run `engine.remote.cancel_command` if set (preset: an interrupt to the gpu-job whose working folder is this job folder, never to another project's; it lets gpu-job run its own "switch the GPU off" step), wait up to 30 s for the command to end, then terminate. **Not verified:** see risk R-4.
 
 ---
 
@@ -885,13 +885,15 @@ From reading the gpu-job script: inputs are uploaded to `/content/<name>`, the s
 1. Read `params.json`. Print `MRJOB {"stage":"preparing"}`.
 2. Load the Whisper model (faster-whisper downloads it from Hugging Face without a token). Read each audio file with `soundfile` into a numpy array, resample to 16 kHz if needed.
 3. Transcribe the system stream, then the microphone stream: `vad_filter`, `word_timestamps`, `beam_size`, `language` (auto-detect per stream when `auto`), `hotwords` from the vocabulary. Print progress lines `MRJOB {"stage":"transcribing","fraction":0.37}`.
-4. If `diarize`: download the two sherpa-onnx models from the URLs in the params, run `OfflineSpeakerDiarization` on the system stream, give every word the speaker whose turn covers its middle, split a Whisper segment where the speaker changes, give a lone first word that Whisper placed in the silence before its sentence to the speaker of the rest (only when nobody speaks at that moment and the text has punctuation), number speakers `S1`, `S2`, ... by first appearance. If diarization fails, all system segments become `others`, `diarized` is false, and the reason is put in `stats.diarization_error`: a transcript without speaker labels is better than no transcript.
+4. If `diarize`: download the two sherpa-onnx models from the URLs in the params, run `OfflineSpeakerDiarization` on the system stream, take a second look at the speakers (`refine_turns`, below), give every word the speaker whose turn covers its middle, split a Whisper segment where the speaker changes, give a lone first word that Whisper placed in the silence before its sentence to the speaker of the rest (only when nobody speaks at that moment and the text has punctuation), number speakers `S1`, `S2`, ... by first appearance. If diarization fails, all system segments become `others`, `diarized` is false, and the reason is put in `stats.diarization_error`: a transcript without speaker labels is better than no transcript.
 5. All microphone segments get speaker `me`. Merge both lists by start time.
 6. Write `out/result.json` (section 6.2) and `out/status.json`.
 
 `out/status.json`: `{"ok": true, "seconds": 212.4, "gpu": "Tesla L4", "error_code": "", "error": ""}`. On a failure inside the script: `{"ok": false, "error_code": "model_download" | "out_of_memory" | "audio_read" | "internal", "error": "<short text>"}` and the script exits with code 1. Progress lines start with `MRJOB ` followed by one JSON object; all other output is ignored (kept in the job log for the Details box).
 
-Mixed languages (TR-11): Whisper is run with `language=None` when set to auto and with `condition_on_previous_text=False`, which is the most robust setting when the language changes; a segment in an unexpected language is transcribed as Whisper hears it and never raises.
+Language `auto`: up to 8 half minutes of speech, spread over the stream, vote (`spoken_language`). Whisper by itself looks at the first half minute only, and that put 3 of 9 English test meetings into Dutch. The language of the system stream gets one vote for the microphone stream, so a few words there do not end up in another language.
+
+Mixed languages (TR-11): Whisper gets that language, or `language=None` if the check fails, and runs with `condition_on_previous_text=False`, which is the most robust setting when the language changes; a segment in an unexpected language is transcribed as Whisper hears it and never raises.
 
 ### 9.4 How the result is judged
 
@@ -913,6 +915,19 @@ Progress mapping: command started = `waiting_gpu`; the line "another GPU job is 
 
 **Verified on a real GPU** (Colab T4, 25 December 2026): exit codes 0, 1 and 75, progress line by line, the result files coming back. Exit codes 124 and 137 were only read from the gpu-job script.
 
+### 9.4b The second look at the speakers
+
+The first pass (sherpa-onnx) compares very short pieces of speech. On real people it gives one person several labels and misses short remarks inside somebody else's turn; computer-made voices hide both. `refine_turns` in `job_script.py`, used by both engines, corrects this with the same voice model:
+
+0. **Split.** A label whose pieces form two groups less than 0.5 alike (`SPLIT_VOICES`), each with 4 s and 3 % of the speech, holds two people. This happens in short recordings, where the first pass has few pieces to compare. It gives one person two names a little more often; the user can correct that by naming both the same, but cannot part two people under one name.
+1. **Join.** One voice vector per label, from its clear speech. Two labels are one person when they are at least `JOIN_VOICES` (0.7) alike, or `JOIN_SHORT` (0.6) when one of them has under 15 s of speech, because a voice learned from little speech is less exact. In the test meetings two different people who both spoke a lot reached 0.68. Skipped when the user fixed the number of speakers.
+2. **Move.** A label whose pieces are not like each other (`ONE_VOICE`, 0.45) is a mix of unclear moments, not a person; its speech goes to the real people. Only a label with under 3 % of the speech (`MIXED_SHARE`) can be one: in a short recording the few pieces of a real person are not much alike either. A short label whose pieces are clearly more like each other than like the other person (`OWN_VOICE`) is not joined. A piece that clearly belongs to another person goes there too. Then step 1 again.
+3. **Look.** Every half second of speech, 1.5 s of sound is compared with every person. The best path through these scores is taken; a change of speaker costs a little, so one unclear moment does not cut a sentence. Then the voices are learned again from the result, and the look is repeated once. Words that Whisper found where the first pass heard nobody are included; there the person who speaks nearest to that moment has a small advantage.
+
+`diarization.cluster_threshold` is not higher on purpose: labels that were split can still be joined, but two people whom the first pass put together cannot be parted by the join. A looser first pass (1.0) lost one of four men completely; 0.5 and 0.65 were tried on 13 full meetings and gave a wrong number of people in two and four of them, 0.8 in none.
+
+**Known limit: short recordings.** Voices are learned from the recording itself. In 30 pieces of 2 to 4 minutes 91.9 % of the words went to the right person (full meetings 95.8 %), and in 5 of them a person was missed.
+
 ### 9.5 Long meetings
 
 A job has a time limit (`max_minutes`), and a long meeting would pass it. When the audio is longer than one part (`part_minutes`, or three quarters of `max_minutes` when that is 0), `RemoteJobEngine` sends several jobs, one after the other. The steps are in `transcription/long_meetings.py`:
@@ -920,7 +935,7 @@ A job has a time limit (`max_minutes`), and a long meeting would pass it. When t
 1. **Cut.** The meeting is divided evenly. Each cut moves to the quietest 0.8 s in both streams together, at most 60 s (or 10 % of a part) away. Every sample is sent exactly once.
 2. **Run.** Each part has its own folder `job_<id>/part_NN/` with exactly the files of 9.1, and its own command with the full time limit. `params.speaker_profiles` is true, so the job also returns one voice profile per speaker in `stats.speaker_profiles`. `max_speakers` is sent as 0, because it counts for the whole meeting.
 3. **Keep.** A finished part is stored as `job_<id>/part_NN.done.json`. A new try reuses it when the audio, the model and the settings are the same, so only the missing parts are repeated. A try that finished a part gives the job all its tries back. The queue removes the folder with the job. If the job falls back to the local engine, the local engine does the whole meeting again.
-4. **Match speakers.** Speakers of different parts are the same person when their voice profiles are similar enough (cosine similarity of at least `1 - diarization.cluster_threshold`), the most similar pair first. Two speakers of one part are never joined, unless `max_speakers` forces it. A speaker without a profile stays separate.
+4. **Match speakers.** Speakers of different parts are the same person when their voice profiles are similar enough (cosine similarity of at least 0.6, `SAME_VOICE`; between the halves of 14 real meetings one person with 10 s of speech in both was 0.63 or more, different people mostly under 0.55), the most similar pair first. Two speakers of one part are never joined, unless `max_speakers` forces it. A speaker without a profile stays separate.
 5. **Join.** Times move to the meeting's clock and speakers are numbered `S1`, `S2`, ... over the whole meeting. The voice profiles are left out of the stored transcript.
 
 ---

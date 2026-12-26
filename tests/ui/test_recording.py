@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import mr_fakes as fk
+import pytest
 from meetmerge.contracts.recorder import CallDevice, PcSlept
 from meetmerge.contracts.recorder import (
     DeviceChanged,
@@ -186,3 +187,28 @@ def test_sleep_during_a_recording_is_told_in_the_tray(app, env, pump):
     env.recorder.emit(PcSlept(5000, 1800))
     pump()
     assert "asleep for 30 minutes" in app.tray.messages[-1][0]
+
+
+def test_a_recording_without_a_microphone_is_told_and_marked(app, env, pump):
+    start(app, pump)
+    env.recorder.emit(DeviceChanged(StreamKind.MIC, "", "", 0))
+    pump()
+    assert "lost_mic" in app.window.panel.banner_keys() and app.ctx.recorder.needs_look
+    assert "you are not being recorded" in app.tray.messages[-1][0]
+
+
+def test_warnings_go_to_the_tray_while_the_window_is_behind_another_program(app, monkeypatch):
+    monkeypatch.setattr(app.window, "isVisible", lambda: True)
+    monkeypatch.setattr(app.window, "isMinimized", lambda: False)
+    monkeypatch.setattr(app.window, "isActiveWindow", lambda: False)
+    assert app.tray.main_window_visible() is False
+    monkeypatch.setattr(app.window, "isActiveWindow", lambda: True)
+    assert app.tray.main_window_visible() is True
+
+
+@pytest.mark.parametrize(("reason", "words"), [("error", "could not be written"), ("max_hours", "longest allowed time")])
+def test_a_recording_that_stopped_by_itself_is_not_reported_as_a_normal_save(app, reason, words):
+    from types import SimpleNamespace
+
+    app.tray._on_stored(SimpleNamespace(stop_reason=reason, meeting_id=1, duration_ms=5000))
+    assert words in app.tray.messages[-1][0]
