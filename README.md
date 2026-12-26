@@ -125,8 +125,8 @@ Tests must set `MEETMERGE_HOME` to a folder inside `.tmp/` (the test fixtures do
 **To publish a new version**, change `version` in `pyproject.toml`, run `uv lock`, commit, and push a tag with the same number:
 
 ```powershell
-git tag v0.4.0
-git push origin main v0.4.0
+git tag v0.4.1
+git push origin main v0.4.1
 ```
 
 GitHub then runs the tests and publishes the release. Installed copies show the Update button the next time they look.
