@@ -14,7 +14,7 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QLockFile, QObject, QProcess, Qt
+from PySide6.QtCore import QLockFile, QObject, QProcess, Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
@@ -34,6 +34,7 @@ from .autostart import Autostart
 from .services import AppServices, StartupReport
 
 log = logging.getLogger("meetmerge.app")
+BACKUP_CHECK_MS = 60 * 60 * 1000  # the app stays in the tray for days
 STILL_RUNNING_KEY = "ui.still_running_shown"
 
 
@@ -77,6 +78,9 @@ class Application(QObject):
         ctx.quit_requested.connect(self.request_quit)
         ctx.restart_requested.connect(self.restart)
         self.window.hidden_by_user.connect(self._on_window_hidden)
+        self._backup_timer = QTimer(self)
+        self._backup_timer.setInterval(BACKUP_CHECK_MS)
+        self._backup_timer.timeout.connect(services.backup_if_due)
 
     # ---- start
     def _window_in_front(self) -> bool:
@@ -101,6 +105,8 @@ class Application(QObject):
         self.ctx.db.notify()
         for meeting_id in report.recovered:
             self._tell_recovered(meeting_id)
+        self._backup_timer.start()
+        self.services.backup_if_due()
         if report.http_error:
             self.ctx.message.emit(t("AI_HTTP_START_FAIL"))
             self.tray.notify(t("AI_HTTP_START_FAIL"), "main", warn=True)
@@ -265,6 +271,7 @@ class Application(QObject):
         self.tray.popup.hide()
 
     def close(self) -> None:
+        self._backup_timer.stop()
         self.ctx.close()
         self.tray.close()
 

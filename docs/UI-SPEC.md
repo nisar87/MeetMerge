@@ -920,13 +920,14 @@ template, so every summary has the same shape.
 
 Built-in in v1: **Default summary** only (SUM-1, with the style rules of SUM-3). The other three names in the wireframe are examples of what a user might add.
 
-#### 3.6.6 Storage  [v1: ST-1, REC-10, REC-13; later-S: ST-8]
+#### 3.6.6 Storage  [v1: ST-1, REC-10, REC-13, ST-8]
 
 ```
 Storage
 
 Data folder    D:\MeetMerge                  [ Change… ] [ Open folder ]
-               All recordings, transcripts and settings are here. Nothing is stored anywhere else.
+               All recordings, transcripts and settings are here. Nothing is stored anywhere else,
+               except a backup if you choose a folder for it below.
                Used: 12.4 GB in 86 meetings.   Free on this disk: 148 GB.
 
 Keep audio     (•) Forever
@@ -937,8 +938,11 @@ Low disk space
  Warn me before recording when free space is below   [ 2 ] GB
  Recording stops safely by itself when free space is below 500 MB.
 
-Backup (later-S)
- [ Back up everything now… ]     Last backup: never
+Backup
+ [x] Back up every day
+ Backup folder  E:\                           [ Choose… ]
+                [ Back up everything now ]
+                Last backup: Fri 25 Dec 2026, 14:30
 ```
 
 | Setting | Control | Default | Req |
@@ -947,7 +951,9 @@ Backup (later-S)
 | Retention | Two `QRadioButton` + `QSpinBox` 1 to 3650 | Forever | REC-13 |
 | Warn below | `QDoubleSpinBox` 0.5 to 100 GB | 2 GB *(guess)* | REC-10 |
 | Stop limit | Text only, not a setting | 500 MB *(arch)* | REC-10 |
-| Backup | Button + folder dialog + progress dialog | - | ST-8 [later-S] |
+| Back up every day | Checkbox | On | ST-8 |
+| Backup folder | Read-only path + `Choose…` (folder dialog) | None | ST-8 |
+| Back up everything now | Button. Asks for the folder the first time and saves it. No dialog while it runs: the percentage is on the page and the app can be used. A failure is shown in red under the button; the tray tells it at most once a day, after 3 days without a good backup | - | ST-8 |
 
 `Change…` opens the dialog in 3.17. Choosing "Delete audio after N days" shows `STO_RETENTION_CONFIRM` on Save, with the number of meetings whose audio would be deleted now.
 
@@ -1252,6 +1258,7 @@ Rules for all text:
 | `TRAY_MENU_JOBS` | Transcription jobs ({n}) |
 | `TRAY_MENU_SETTINGS` | Settings |
 | `TRAY_MENU_QUIT` | Quit |
+| `TRAY_MSG_BACKUP_FAILED` | The daily backup is not working. Open Settings, Storage to see why. |
 | `TRAY_MSG_STILL_RUNNING` | MeetMerge is still running. Find it next to the clock. |
 | `FIRST_TRAY_HINT` | MeetMerge is here. Click this icon to start recording. |
 | `QUIT_JOBS_NOTE` | {n} meeting(s) are not transcribed yet. They continue when you open the app again. |
@@ -1724,7 +1731,7 @@ Rules for all text:
 | `TPL_DELETE_CONFIRM` | Delete the template "{name}"? Summaries already written with it are kept. — buttons: `Cancel` / `Delete template` |
 | `TPL_RESTORE_CONFIRM` | Replace your text with the original text of this template? — buttons: `Cancel` / `Restore` |
 | `STO_FOLDER_LBL` | Data folder |
-| `STO_FOLDER_HINT` | All recordings, transcripts and settings are here. Nothing is stored anywhere else. |
+| `STO_FOLDER_HINT` | All recordings, transcripts and settings are here. Nothing is stored anywhere else, except a backup if you choose a folder for it below. |
 | `STO_FOLDER_USAGE` | Used: {size} in {n} meetings. Free on this disk: {free}. |
 | `STO_BTN_CHANGE` | Change… |
 | `STO_BTN_OPEN` | Open folder |
@@ -1736,11 +1743,24 @@ Rules for all text:
 | `STO_DISK_HEAD` | Low disk space |
 | `STO_DISK_WARN` | Warn me before recording when free space is below {n} GB |
 | `STO_DISK_STOP` | Recording stops safely by itself when free space is below {limit}. |
-| `STO_BACKUP_BTN` | Back up everything now… |
+| `STO_BACKUP_HEAD` | Backup |
+| `STO_BACKUP_DAILY` | Back up every day |
+| `STO_BACKUP_LBL` | Backup folder |
+| `STO_BACKUP_CHOOSE` | Choose… |
+| `STO_BACKUP_NONE` | None chosen |
+| `STO_BACKUP_HINT` | Choose a folder on another disk, such as a USB disk. Everything is copied there, sound included. Without a folder, only the transcripts, summaries and notes are copied every day, and only to this same disk. |
+| `STO_BACKUP_KEEPS` | Meetings that you delete in the app stay in the backup. |
+| `STO_BACKUP_RUNNING` | Backing up… {p} % |
+| `STO_BACKUP_INSIDE` | The backup cannot be inside the data folder, or contain it. Choose another folder. |
+| `STO_BACKUP_OTHER` | That folder has a backup of other meetings, so nothing was changed there. Choose another folder. To use those meetings, open the backup with "Change…" above. |
+| `STO_BACKUP_STOPPED` | The backup stopped because a recording started or the app was closed. Start it again after the meeting; the daily backup goes on by itself. |
+| `STO_BACKUP_DAMAGED` | The file with your transcripts is damaged, so it was not copied. The last good backup was not changed. |
+| `STO_BACKUP_NO_START` | The backup cannot start while a recording runs. Try again after the meeting. |
+| `STO_BACKUP_BTN` | Back up everything now |
 | `STO_BACKUP_LAST` | Last backup: {datetime} |
 | `STO_BACKUP_NEVER` | Last backup: never |
-| `STO_BACKUP_DONE` | Backup saved to {path}. |
-| `STO_BACKUP_ERR` | The backup could not be saved to {path}. Check that the disk is connected and has {size} free. |
+| `STO_BACKUP_ERR` | The backup could not be saved to {path}. Check that the disk is connected and that you may write there. |
+| `STO_BACKUP_SPACE` | The disk of {path} is too full. The backup needs {size} free. |
 | `FOLDER_TITLE` | Change the data folder |
 | `FOLDER_NEW` | New folder: {path} |
 | `FOLDER_MOVE` | Move my {n} meetings ({size}) to the new folder |
@@ -1753,7 +1773,7 @@ Rules for all text:
 | `FOLDER_NO_SPACE` | The new disk has only {free} free. Your meetings need {size}. Choose another folder or free some space. |
 | `FOLDER_NO_WRITE` | The app cannot write to {path}. Choose a folder inside Documents or on another disk. |
 | `FOLDER_MOVE_FAIL` | The move did not finish. Nothing was lost: your meetings are still in {old_path}. Try again. |
-| `FOLDER_BUSY` | The data folder cannot be changed while a recording or a transcription job is running. Try again when they are finished. |
+| `FOLDER_BUSY` | The data folder cannot be changed while a recording, a transcription job or a backup is running. Try again when they are finished. |
 | `ABOUT_VERSION` | version {version} |
 | `ABOUT_PRIVACY` | Your meetings stay on this PC. The app sends nothing anywhere unless you turn on the Remote GPU engine, the web connector, or the summary service. The app collects no usage data. |
 | `ABOUT_LOGS` | Log files |
@@ -1781,7 +1801,7 @@ Rules for all text:
 | `RECOVER_FAIL_BODY` | The app closed during a recording on {date} at {time}, and the audio file is damaged. The file has been kept. Someone technical may be able to repair it. |
 | `DEL_TITLE` | Delete this meeting? |
 | `DEL_TITLE_MANY` | Delete {n} meetings? |
-| `DEL_BODY` | This deletes the audio, the transcript, the summaries and the notes. You cannot undo this. |
+| `DEL_BODY` | This deletes the audio, the transcript, the summaries and the notes. You cannot undo this. Copies in a backup stay there. |
 | `DEL_JOB_LINE` | The transcription job for this meeting will be stopped. |
 | `DEL_BTN` | Delete meeting |
 | `DEL_BTN_MANY` | Delete {n} meetings |
@@ -1908,7 +1928,7 @@ Set with `QWidget.setTabOrder`, left to right and top to bottom:
 | Speech API engine | TR-14 | Fourth tab on Transcription |
 | Built-in summary by API | AI-7 | Group 4 on AI assistants; button on the Summaries tab |
 | Subtitles and Word export | ST-7 | Two more items in the Export menu |
-| Backup | ST-8 | Block on Storage |
+| Backup | ST-8 | Built: block on Storage |
 | Full keyboard access as a tested promise | UI-9 | The shortcuts in 6.1 cost little; build them with each screen, but full testing is later |
 
 ### Not planned in this design

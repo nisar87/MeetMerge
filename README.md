@@ -74,6 +74,14 @@ An assistant can add tags and notes but cannot remove yours. When it changes a t
 - The app collects no usage data. It contacts GitHub to look for updates, and GitHub or Hugging Face to download the speech models.
 - Tokens are kept in the Windows Credential Manager, not in a file.
 
+## Backup
+
+- Every day the app copies your transcripts, summaries and notes. These copies are in the data folder, for the last 14 days.
+- That does not help when the disk breaks. So choose a folder on another disk in Settings, Storage, under Backup. Everything is then copied there every day, sound included. "Back up everything now" does it at once.
+- Only new and changed files are copied. Meetings that you delete in the app stay in the backup.
+- A backup is not encrypted. Anyone who has the disk can read and hear your meetings.
+- To get your meetings back, copy the folder "MeetMerge backup" to your PC, give the copy another name, and choose it with "Change…" in Settings, Storage. The same steps are in a text file inside the backup.
+
 ## Remote GPU
 
 The remote engine runs a command that you can change in Settings, Transcription, Remote GPU. The ready-made preset calls `~/.local/bin/gpu-job` in WSL, a separate script that runs a job on Google Colab. **That script is not part of this repository.** Any command that takes the input files, runs `job.py` on a GPU and brings back the output folder will work. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), section 9, describes what it must do.
@@ -117,8 +125,8 @@ Tests must set `MEETMERGE_HOME` to a folder inside `.tmp/` (the test fixtures do
 **To publish a new version**, change `version` in `pyproject.toml`, run `uv lock`, commit, and push a tag with the same number:
 
 ```powershell
-git tag v0.3.1
-git push origin main v0.3.1
+git tag v0.4.0
+git push origin main v0.4.0
 ```
 
 GitHub then runs the tests and publishes the release. Installed copies show the Update button the next time they look.

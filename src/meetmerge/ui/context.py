@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QWidget
 
 from ..app import bridge
 from ..app.bridge import UI_IDLE, UI_SAVING, UI_STARTING, DbWatcher, JobsBridge, RecorderModel
-from ..app.services import AppServices, MeetingFinalized, MeetingStored
+from ..app.services import AppServices, BackupChanged, MeetingFinalized, MeetingStored
 from ..app.update_model import UpdateModel
 from ..contracts.recorder import RecorderError, RecorderErrorCode
 from ..contracts.types import StreamKind
@@ -31,6 +31,7 @@ class UiContext(QObject):
     quit_requested = Signal()
     restart_requested = Signal()  # after the data folder changed or an update was installed
     meeting_stored = Signal(object)  # MeetingStored (UI thread)
+    backup_changed = Signal(object)  # BackupChanged (UI thread)
     _app_event = Signal(object)
 
     def __init__(self, services: AppServices, parent: QObject | None = None) -> None:
@@ -82,6 +83,8 @@ class UiContext(QObject):
     def _on_app_event(self, event: object) -> None:
         if isinstance(event, MeetingStored):
             self.meeting_stored.emit(event)
+        if isinstance(event, BackupChanged):
+            self.backup_changed.emit(event)
         if isinstance(event, (MeetingStored, MeetingFinalized)):
             self.db.notify()
 

@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QButtonGroup, QDialog, QDoubleSpinBox, QFileDialog, QLineEdit, QRadioButton, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QButtonGroup, QCheckBox, QDialog, QSizePolicy, QDoubleSpinBox, QFileDialog, QLineEdit, QRadioButton, QSpinBox, QVBoxLayout, QWidget
 
 from ...app import bridge
 from ...app.services import DataFolderBusy, DataFolderError
@@ -20,9 +21,9 @@ from .base import SettingsPage, field_row, inline_row
 log = logging.getLogger("meetmerge.ui.settings")
 
 
-def choose_folder(parent: QWidget | None, start: str) -> str:
-    """The folder dialog of 'Change…'. A separate function so tests can replace it."""
-    return QFileDialog.getExistingDirectory(parent, t("FOLDER_TITLE"), start)
+def choose_folder(parent: QWidget | None, start: str, title_key: str = "FOLDER_TITLE") -> str:
+    """The folder dialog of 'Change…' and of the backup. A separate function so tests can replace it."""
+    return QFileDialog.getExistingDirectory(parent, t(title_key), start)
 
 
 def folder_error_text(error: BaseException, new: Path, old: Path) -> str:
@@ -97,10 +98,75 @@ class StoragePage(SettingsPage):
         self.form.addLayout(inline_row("STO_DISK_WARN", {"n": self.warn_gb}))
         self.stop_label = label("", "hint", wrap=True)
         self.form.addWidget(self.stop_label)
-        # Room for later: Backup (ST-8).
+        self._build_backup()
         self.form.addStretch(1)
         self._progress_dialog: dialogs.ProgressDialog | None = None
         self._progress.connect(self._on_progress)
+
+    # ---- backup (ST-8)
+    def _build_backup(self) -> None:
+        self.form.addSpacing(12)
+        self.form.addWidget(label(t("STO_BACKUP_HEAD"), "subtitle"))
+        self.backup_daily = QCheckBox(t("STO_BACKUP_DAILY"))
+        self.bind_check("storage.backup_daily", self.backup_daily)
+        self.form.addWidget(self.backup_daily)
+        self.backup_folder = QLineEdit()
+        self.backup_folder.setReadOnly(True)
+        self.backup_folder.setMinimumWidth(300)
+        self.backup_folder.setPlaceholderText(t("STO_BACKUP_NONE"))
+        self.bind_line("storage.backup_folder", self.backup_folder)
+        self.backup_choose = button(t("STO_BACKUP_CHOOSE"))
+        self.backup_choose.clicked.connect(self.choose_backup_folder)
+        self.backup_button = button(t("STO_BACKUP_BTN"))
+        self.backup_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.backup_button.clicked.connect(self.backup_now)
+        self.lock_while_recording(self.backup_button)
+        self.backup_text = label("", "hint", wrap=True)
+        self.backup_error = label("", "error", wrap=True)
+        self.form.addLayout(field_row(t("STO_BACKUP_LBL"), self.backup_folder, t("STO_BACKUP_HINT") + " " + t("STO_BACKUP_KEEPS"),
+                                      extra=[self.backup_choose], below=[self.backup_button, self.backup_text, self.backup_error]))
+        self.ctx.backup_changed.connect(lambda _e: self.refresh_backup())
+
+    def choose_backup_folder(self) -> bool:
+        picked = choose_folder(self.window(), self.backup_folder.text() or str(Path.home()), "STO_BACKUP_LBL")
+        if picked:
+            self.backup_folder.setText(str(Path(picked)))
+        return bool(picked)
+
+    def backup_now(self) -> None:
+        """One click. The first time it asks for the folder, which the daily backup then uses too."""
+        if not self.backup_folder.text() and not self.choose_backup_folder():
+            return
+        if self.save_before_test(SimpleNamespace(start=self._start_backup)):
+            self._start_backup()
+
+    def _start_backup(self) -> None:
+        services = self.ctx.services
+        if not services.backup_now() and not services.backup_running():
+            self._show_backup("", t("STO_BACKUP_NO_START"))
+            return
+        self.refresh_backup()
+
+    def _show_backup(self, text: str, error: str = "") -> None:
+        self.backup_text.setText(text)
+        self.backup_error.setText(error)
+        self.backup_error.setVisible(bool(error))
+
+    def refresh_backup(self) -> None:
+        status = self.ctx.services.backup_status()
+        self.backup_button.setEnabled(not status.running and not self.ctx.recorder.is_active)
+        if status.running:
+            self._show_backup(t("STO_BACKUP_RUNNING", p=status.percent))
+            return
+        path = self.ctx.settings().storage.backup_folder
+        error = ""
+        if status.error:
+            key = {"inside": "STO_BACKUP_INSIDE", "other_data": "STO_BACKUP_OTHER", "stopped": "STO_BACKUP_STOPPED",
+                   "damaged": "STO_BACKUP_DAMAGED",
+                   "no_space": "STO_BACKUP_SPACE" if status.need else "STO_BACKUP_ERR"}.get(status.error, "STO_BACKUP_ERR")
+            error = t(key, path=path or str(self.ctx.paths.home), size=fmt.size(status.need))
+        last = t("STO_BACKUP_LAST", datetime=fmt.datetime_long(fmt.parse_utc(status.last))) if status.last and status.folder == path else t("STO_BACKUP_NEVER")
+        self._show_backup(last, error)
 
     def _set_retention(self, days: int) -> None:
         (self.after_days if days else self.forever).setChecked(True)
@@ -110,6 +176,7 @@ class StoragePage(SettingsPage):
     def after_load(self, settings: Settings) -> None:
         self.stop_label.setText(t("STO_DISK_STOP", limit=fmt.size(settings.storage.disk_stop_mb * 1024 * 1024)))
         self.refresh_usage()
+        self.refresh_backup()
 
     def refresh_usage(self) -> None:
         def done(stats) -> None:

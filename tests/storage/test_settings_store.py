@@ -154,6 +154,7 @@ def test_wrong_type_or_out_of_range_value_uses_the_default_and_keeps_the_file(pa
     (lambda s: setattr(s.general, "user_name", ""), "general.user_name"),
     (lambda s: setattr(s.general, "theme", "neon"), "general.theme"),
     (lambda s: setattr(s.storage, "retention_days", -1), "storage.retention_days"),
+    (lambda s: setattr(s.storage, "backup_folder", "relative"), "storage.backup_folder"),
     (lambda s: setattr(s.diarization, "embedding_url", "http://plain.example/model.onnx"), "diarization.embedding_url"),
 ])
 def test_invalid_values_are_refused_on_save(paths, change, key):

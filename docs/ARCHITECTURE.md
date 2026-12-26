@@ -145,6 +145,7 @@ Rules that make this safe:
 | `storage/secrets.py` | `KeyringSecretStore` (Windows Credential Manager) and `FileSecretStore` (tests only). |
 | `storage/logging_setup.py` | `setup_logging(paths, process_name)`: rotating file, redaction filter. |
 | `storage/retention.py` | `run_retention(repo, settings)`: deletes audio older than N days (REC-13). |
+| `storage/backup.py` | `daily_copy` (database only, `<home>/backups`, 14 days) and `run_backup` (everything, chosen folder) for ST-8. Section 6.5. |
 | `storage/datafolder.py` | `move_home(old, new, on_progress)` and `start_empty(new)` for D-10. |
 | `transcription/__init__.py` | Exports `create_job_queue`. |
 | `transcription/queue.py` | `JobQueue` (implements `JobQueueControl`): scheduler thread, state machine, worker processes, retries, fallback. |
@@ -463,6 +464,8 @@ class AppServices:
 
 `start_meeting` order: create the meeting row (status `recording`), then `recorder.start`. If start fails, the row is deleted again. Default title: `Meeting <local date and time>`.
 
+**Backup (ST-8).** `backup_if_due()` runs after start-up and every hour; `backup_now()` is the button. One background thread, never during a recording; a recording that starts, or closing the app, stops it at the next megabyte, and the next run continues. The database is copied first, through SQLite's backup API, checked, and only then put in place of the old copy, so a damaged database never replaces a good one. Audio files are compared by size and time and copied only when they differ. `app_state.backup_id` names the set of meetings: a backup folder with another id is never written to (new installation, empty data folder). The result of the last run is in `app_state.backup_state`.
+
 ### 6.6 Connector (`contracts/connector.py`)
 
 `ConnectorService`: `export_meeting`, `render_export`, `build_copy_for_ai`, `setup_guides`, `http_server`, `ensure_http_token`, `new_http_token`, `test_stdio`, `test_http`, `install_builtin_templates`. MCP details in section 10.
@@ -496,6 +499,8 @@ File: `<data folder>/settings.toml`. Every key, type and default (generated from
 | `recording.max_hours` | float | `12.0` | safety stop for a forgotten recording |
 | `storage.retention_days` | int | `0` | 0 = keep audio forever (REC-13) |
 | `storage.disk_warn_gb` | float | `2.0` | warn before recording below this (REC-10) |
+| `storage.backup_daily` | bool | `true` | back up every day (ST-8) |
+| `storage.backup_folder` | str | `""` | folder of the full backup; empty = only the daily copy of the database |
 | `storage.disk_stop_mb` | int | `500` | stop safely while recording below this. Shown in the UI as text, not editable |
 | `transcription.default_engine` | str | `"local"` | TR-5, CFG-3 |
 | `transcription.fallback_order` | list[str] | `["local"]` | ticked engines, in order, default first |

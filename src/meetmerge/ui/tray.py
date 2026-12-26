@@ -192,6 +192,7 @@ class TrayController(QObject):
         self._model.notice.connect(self._on_notice)
         ctx.meeting_stored.connect(self._on_stored)
         ctx.jobs.job_changed.connect(self._on_job)
+        ctx.backup_changed.connect(self._on_backup)
         ctx.db.changed.connect(self.refresh_jobs)
         self.refresh_jobs()
         if show:
@@ -328,6 +329,10 @@ class TrayController(QObject):
             self.notify(t(STOPPED_BY_ITSELF[event.stop_reason]), event.meeting_id, warn=True, always=True)
         elif event.stop_reason != "disk_full":
             self.notify(t("TRAY_MSG_REC_SAVED", duration=fmt.duration_short(event.duration_ms)), event.meeting_id)
+
+    def _on_backup(self, event) -> None:
+        if event.warn:
+            self.notify(t("TRAY_MSG_BACKUP_FAILED"), "main", warn=True, always=True)
 
     def _on_job(self, change) -> None:
         job = change.job

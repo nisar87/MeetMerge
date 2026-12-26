@@ -157,6 +157,8 @@ def validate_settings(s: Settings) -> list[tuple[str, str]]:
     rng("recording.silence_threshold_db", s.recording.silence_threshold_db, -120.0, 0.0)
     rng("recording.max_hours", s.recording.max_hours, 0.1, 48.0)
     rng("storage.retention_days", s.storage.retention_days, 0, 36500)
+    if s.storage.backup_folder and not Path(s.storage.backup_folder).is_absolute():
+        p.append(("storage.backup_folder", "must be a full path, or empty"))
     rng("storage.disk_warn_gb", s.storage.disk_warn_gb, 0.0, 10000.0)
     rng("storage.disk_stop_mb", s.storage.disk_stop_mb, 50, 1_000_000)
 

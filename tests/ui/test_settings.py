@@ -18,6 +18,7 @@ VALUES = {
     "recording.mic_device_name": "Microphone (USB headset)",
     "storage.retention_days": 90,
     "storage.disk_warn_gb": 5.0,
+    "storage.backup_folder": "D:\\Backup",
     "transcription.default_engine": "remote",
     "transcription.fallback_order": ["remote", "local"],
     "transcription.upload_notice_accepted": True,

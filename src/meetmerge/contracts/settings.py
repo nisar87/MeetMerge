@@ -68,6 +68,8 @@ class RecordingSettings:  # [recording]
 class StorageSettings:  # [storage]
     retention_days: int = 0  # 0 = keep audio forever (REC-13)
     disk_warn_gb: float = 2.0  # warn before recording below this (REC-10)
+    backup_daily: bool = True  # every day: the text inside the data folder, and everything in backup_folder (ST-8)
+    backup_folder: str = ""  # full path, usually on another disk; "" = none chosen
     disk_stop_mb: int = 500  # stop safely while recording below this. Shown in the UI as text, not editable
 
 

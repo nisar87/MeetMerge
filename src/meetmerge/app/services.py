@@ -8,6 +8,7 @@ What it does:
 - at start-up: recover interrupted recordings (REC-5), finish pending conversions, start the job
   queue, run the retention sweep, start the web connector if it is switched on;
 - change the data folder (D-10), refused while a recording or a job is running;
+- back up every day and on request (ST-8, `storage/backup.py`); a recording that starts ends the backup;
 - save settings and apply their side effects (web connector process, start with Windows).
 
 Functions of other owners that are not behind a protocol (audio recovery and finalize, retention,
@@ -16,13 +17,14 @@ lazily. Tests pass their own.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import secrets as _secrets
 import shutil
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -47,6 +49,8 @@ from ..ui import fmt
 log = logging.getLogger("meetmerge.app.services")
 LATE_RECOVERY_SECONDS = 600.0
 LATE_RECOVERY_POLL_SECONDS = 2.0
+BACKUP_STATE_KEY = "backup_state"
+BACKUP_WARN_DAYS = 3  # a USB disk that is not connected for a day is normal
 
 
 # --------------------------------------------------------------------------- other owners' plain functions
@@ -109,7 +113,24 @@ class RecoveryFailure:
     folder: Path
 
 
-AppEvent = MeetingStored | MeetingFinalized
+@dataclass(frozen=True)
+class BackupChanged:
+    """The backup started, went on or ended. `warn`: the daily backup has not worked for days, tell the user."""
+
+    warn: bool = False
+
+
+@dataclass(frozen=True)
+class BackupStatus:
+    running: bool = False
+    percent: int = 0
+    last: str = ""  # UTC ISO of the last complete backup into the chosen folder, '' = never
+    folder: str = ""  # where that one is
+    error: str = ""  # BackupError code of the last try, '' = it worked
+    need: int = 0  # bytes, with 'no_space'
+
+
+AppEvent = MeetingStored | MeetingFinalized | BackupChanged
 AppListener = Callable[[AppEvent], None]
 
 
@@ -162,6 +183,9 @@ class AppServices:
         self._starting = False  # start-up recovery is running
         self.last_startup = StartupReport()
         self.restart_needed = False
+        self._backup_thread: threading.Thread | None = None
+        self._backup_status: BackupStatus | None = None
+        self._backup_warned = ""  # local date: one warning a day
         self._unsub_recorder = recorder.subscribe(self._on_recorder_event)
         self._unsub_settings = settings_store.subscribe(self._on_settings_saved)
 
@@ -487,7 +511,99 @@ class AppServices:
     def is_busy(self) -> bool:
         """True while a recording, a conversion or a transcription job is running (D-10)."""
         self._threads = [t for t in self._threads if t.is_alive()]
-        return self._starting or self.is_recording() or bool(self._threads) or self.has_running_job()
+        return self._starting or self.is_recording() or bool(self._threads) or self.backup_running() or self.has_running_job()
+
+    # ---- backup (ST-8)
+    def backup_running(self) -> bool:
+        return self._backup_thread is not None and self._backup_thread.is_alive()
+
+    def backup_status(self) -> BackupStatus:
+        if self._backup_status is None:
+            try:
+                data = json.loads(self.repo.get_state(BACKUP_STATE_KEY) or "{}")
+                self._backup_status = BackupStatus(last=str(data.get("last") or ""), folder=str(data.get("folder") or ""),
+                                                   error=str(data.get("error") or ""))
+            except Exception:  # noqa: BLE001
+                log.exception("the time of the last backup could not be read")
+                self._backup_status = BackupStatus()
+        return self._backup_status
+
+    def backup_if_due(self) -> bool:
+        """Called at the start and every hour. True when a backup was started."""
+        s, status = self.settings().storage, self.backup_status()
+        if not s.backup_daily or not self.paths.db_file.exists():
+            return False
+        today = datetime.now().astimezone().date()
+        done_today = bool(status.last) and fmt.parse_utc(status.last).date() == today and status.folder == s.backup_folder
+        copied_today = (self.paths.home / "backups" / f"meetings-{today.isoformat()}.db").exists()
+        if copied_today and (done_today or not s.backup_folder):
+            return False
+        return self._start_backup("" if done_today else s.backup_folder, automatic=True)
+
+    def backup_now(self) -> bool:
+        """The button: everything into the chosen folder. False when it cannot start now."""
+        folder = self.settings().storage.backup_folder
+        return bool(folder) and self._start_backup(folder, automatic=False)
+
+    def _start_backup(self, folder: str, *, automatic: bool) -> bool:
+        with self._lock:
+            if self._closed or self._folder_change or self.restart_needed or self.is_recording() or self.backup_running():
+                return False
+            self._backup_thread = threading.Thread(target=self._run_backup, args=(folder, automatic), name="backup", daemon=True)
+            if folder:
+                self._backup_status = replace(self.backup_status(), running=True, percent=0)
+            self._backup_thread.start()
+        return True
+
+    def _run_backup(self, folder: str, automatic: bool) -> None:
+        from ..storage import backup
+
+        before = self.backup_status()
+
+        def progress(done: int, total: int) -> None:
+            percent = int(done * 100 / total) if total else 0
+            if percent != self._backup_status.percent:
+                self._backup_status = replace(self._backup_status, percent=percent)
+                self._emit(BackupChanged())
+
+        error = None
+        self._emit(BackupChanged())
+        try:
+            try:
+                backup.daily_copy(self.paths)
+            except backup.BackupError as e:
+                log.warning("daily copy of the database: %s", e)
+                error = e
+            if folder:
+                skip = {row.uid for row in self.repo.unfinished_recordings()}
+                # A meeting always comes first: the disk belongs to the recorder then.
+                backup.run_backup(self.repo, self.paths, Path(folder), skip=skip, on_progress=progress,
+                                  should_stop=lambda: self._closed or self._current_id is not None)
+                error = None
+        except backup.BackupError as e:
+            log.warning("backup: %s", e)
+            error = e
+        except Exception as e:  # noqa: BLE001
+            log.exception("backup failed")
+            error = backup.BackupError("failed", str(e))
+        status = replace(before, running=False, percent=0, error=error.code if error else "", need=error.need if error else 0)
+        if folder and error is None:
+            status = replace(status, last=utc_now_iso(), folder=folder)
+        self._backup_status = status
+        try:
+            self.repo.set_state(BACKUP_STATE_KEY, json.dumps({"last": status.last, "folder": status.folder, "error": status.error}))
+        except Exception:  # noqa: BLE001
+            log.exception("the time of the backup could not be stored")
+        self._emit(BackupChanged(warn=automatic and self._backup_overdue(status)))
+
+    def _backup_overdue(self, status: BackupStatus) -> bool:
+        today = datetime.now().astimezone()
+        if status.error in ("", "stopped") or self._backup_warned == today.date().isoformat():
+            return False
+        if status.last and (today - fmt.parse_utc(status.last)).days < BACKUP_WARN_DAYS:
+            return False
+        self._backup_warned = today.date().isoformat()
+        return True
 
     # ---- data folder (D-10)
     def folder_has_data(self, folder: Path) -> bool:
@@ -619,6 +735,8 @@ class AppServices:
             except Exception:  # noqa: BLE001
                 log.exception("stopping the recording at exit failed")
         self._closed = True
+        if self._backup_thread is not None:
+            self._backup_thread.join(20.0)  # it stops at the next megabyte
         self.wait_background(60.0)  # the conversion also queues the job, which then runs at the next start
         for step in (self._unsub_recorder, self._unsub_settings, self.recorder.close, self.queue.shutdown, self._stop_http):
             try:

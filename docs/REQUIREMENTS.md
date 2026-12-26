@@ -93,7 +93,7 @@ Priority: **M** = must have in version 1, **S** = should have, **L** = later.
 | ST-5 | M | Deleting a meeting removes its audio, transcript and summaries, after a confirmation. |
 | ST-6 | M | Export a meeting as Markdown, plain text and JSON. |
 | ST-7 | S | Export subtitles (SRT) and a Word document. |
-| ST-8 | S | One-click backup of the whole data folder to a chosen location. |
+| ST-8 | S | One-click backup of all meetings to a chosen folder, and an automatic daily backup. A backup can be opened as a data folder. |
 
 ### 4.5 Meeting library window
 
