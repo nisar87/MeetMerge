@@ -118,6 +118,8 @@ def move_home(old: Path, new: Path, on_progress: Callable[[int, int], None]) -> 
     _check_target(new, old)
     files = _files_to_copy(old)
     db_name = AppPaths(old).db_file.name
+    # The database last: what an assistant saves while the sound is copied must not stay behind.
+    files.sort(key=lambda f: f == old / db_name)
     total = sum(f.stat().st_size for f in files)
     free_base = new if new.exists() else next(p for p in new.parents if p.exists())
     try:

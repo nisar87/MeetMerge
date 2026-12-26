@@ -146,7 +146,7 @@ Rules that make this safe:
 | `storage/logging_setup.py` | `setup_logging(paths, process_name)`: rotating file, redaction filter. |
 | `storage/retention.py` | `run_retention(repo, settings)`: deletes audio older than N days (REC-13). |
 | `storage/backup.py` | `daily_copy` (database only, `<home>/backups`, 14 days) and `run_backup` (everything, chosen folder) for ST-8. Section 6.5. |
-| `storage/datafolder.py` | `move_home(old, new, on_progress)` and `start_empty(new)` for D-10. |
+| `storage/datafolder.py` | `move_home(old, new, on_progress)` and `start_empty(new)` for D-10. The database is copied last. The assistants' stdio server reads the pointer file before every use (`ConnectorState._follow_home`) and goes on in the new folder without a restart; the first change an assistant asks for after that is refused once, because meeting ids may be different. |
 | `transcription/__init__.py` | Exports `create_job_queue`. |
 | `transcription/queue.py` | `JobQueue` (implements `JobQueueControl`): scheduler thread, state machine, worker processes, retries, fallback. |
 | `transcription/worker.py` | Worker process entry point: loads the request, runs the engine, reports progress, writes the result. |
@@ -810,6 +810,8 @@ Notes:
 | `failed`, `retry_wait`, `queued`, `needs_ok` | `use_local` | `queued` | `engine = "local"`, plan = `["local"]`. |
 | any active | `cancel` | `cancelled` | Worker ended (8.5). |
 | `running` | App closed or crashed | `queued` at next start | Reason `app_closed`; the attempt is not counted. |
+
+**Stuck worker.** `StallWatch` (`transcription/queue.py`) watches each local worker. It is ended with reason `local_stuck` after 15 minutes without new progress, processor use or disk traffic, or, when it does work but reports nothing new, after 2 hours plus twice the length of the meeting. Time that the PC slept does not count. After that it is a normal failure: tried again, then the next engine, then `failed`. The same watch guards the test in Settings. Remote engines have their own time limits.
 
 Not retryable (go straight to fallback or failed): `cmd_missing`, `audio_missing`, `local_memory`, `upload_declined`.
 

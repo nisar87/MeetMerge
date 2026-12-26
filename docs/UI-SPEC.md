@@ -1469,6 +1469,7 @@ Rules for all text:
 | `REASON_LOCAL_MEMORY` | This PC did not have enough memory for the model. Choose a smaller model in Settings, Transcription, This PC. |
 | `REASON_LOCAL_DOWNLOAD` | The model could not be downloaded. Check the internet connection. |
 | `REASON_LOCAL_ERROR` | Transcription on this PC stopped with an error. |
+| `REASON_LOCAL_STUCK` | Transcription on this PC got stuck, so the app stopped it. The recording is safe. |
 | `REASON_AUDIO_MISSING` | The audio file was not found in the data folder. |
 | `REASON_APP_CLOSED` | The app was closed while this job was running. |
 | `REASON_PRIVATE_LOCAL` | Private meeting: transcribed on this PC only. |

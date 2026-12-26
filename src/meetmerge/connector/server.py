@@ -18,7 +18,8 @@ import os
 import sys
 import threading
 import time
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
 
 from mcp.server.mcpserver import Context, MCPServer
 
@@ -80,6 +81,7 @@ def build_server(
     repo: Repository | None = None,
     settings_store: SettingsStore | None = None,
     state: ConnectorState | None = None,
+    find_home: Callable[[], Path] | None = None,
 ) -> MeetMergeServer:
     """The MCP server with all tools and prompts. Used by both transports and by the tests.
 
@@ -93,6 +95,8 @@ def build_server(
             settings_store=settings_store,
             open_repo=None if repo is not None else _open_repository,
             open_settings=None if settings_store is not None else _open_settings_store,
+            find_home=find_home,
+            on_moved=setup_process_logging,
         )
     return MeetMergeServer(
         state,
@@ -234,7 +238,8 @@ def main(argv: list[str] | None = None) -> int:
 
     paths = AppPaths(resolve_home())
     setup_process_logging(paths)
-    server = build_server(paths)
+    # The app restarts its own web server after a change of the data folder. An assistant does not restart this one.
+    server = build_server(paths, find_home=None if args.http else resolve_home)
     try:
         if args.http:
             try:

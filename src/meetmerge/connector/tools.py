@@ -68,6 +68,11 @@ MAX_NAME_CHARS = 80
 MIN_PAGE_CHARS = 500
 JSON_SEGMENT_OVERHEAD = 110  # rough size of the keys and numbers of one SegmentJson
 
+CLOSE_OLD_AFTER_S = 60.0
+MOVED_MESSAGE = (
+    "Nothing was changed: the user chose another data folder in the app, so the meeting ids may be different now. "
+    "Call list_meetings to see the current meetings, then try again with the right id."
+)
 NO_DATA_MESSAGE = (
     "The MeetMerge data folder could not be opened. "
     "Ask the user to start the MeetMerge app once and to check the data folder in Settings > Storage."
@@ -144,7 +149,11 @@ class ConnectorState:
         settings_store: SettingsStore | None = None,
         open_repo: Callable[[AppPaths], Repository] | None = None,
         open_settings: Callable[[AppPaths], SettingsStore] | None = None,
+        find_home: Callable[[], Path] | None = None,
+        on_moved: Callable[[AppPaths], None] = lambda _paths: None,
     ) -> None:
+        """`find_home`: asked before every use, so that a server the assistant started long ago follows the data
+        folder when the user changes it in the app."""
         self.paths = paths
         self._repo = repo
         self._settings_store = settings_store
@@ -154,10 +163,42 @@ class ConnectorState:
         self._settings: Settings | None = None
         self._settings_key: tuple[int, int] | None = None
         self._templates_checked = False
+        self._find_home = find_home
+        self._on_moved = on_moved
+        self._moved = False
+
+    # ---- the data folder
+    def _follow_home(self) -> None:
+        """Called with the lock held."""
+        if self._find_home is None:
+            return
+        home = self._find_home()
+        if home == self.paths.home:
+            return
+        log.info("the data folder changed; using the new one from now on")
+        old, self._repo = self._repo, None
+        self._settings_store = self._settings = self._settings_key = None
+        self._templates_checked = False
+        self._moved = True
+        self.paths = AppPaths(home)
+        self._on_moved(self.paths)
+        if old is not None:
+            # A call that runs right now may still use it. Closed soon, so that the user can delete the old folder.
+            timer = threading.Timer(CLOSE_OLD_AFTER_S, old.close)
+            timer.daemon = True
+            timer.start()
+
+    def take_moved(self) -> bool:
+        """True once after the folder changed: ids the assistant knows may belong to other meetings now."""
+        with self._lock:
+            self._follow_home()
+            moved, self._moved = self._moved, False
+            return moved
 
     # ---- repository
     def repo(self) -> Repository:
         with self._lock:
+            self._follow_home()
             if self._repo is None:
                 if self._open_repo is None or not self.paths.home.is_dir():
                     # Never create a data folder from here: a wrong path must be visible, not papered over.
@@ -196,6 +237,7 @@ class ConnectorState:
 
     def settings(self) -> Settings:
         with self._lock:
+            self._follow_home()
             if self._settings_store is None:
                 if self._open_settings is None:
                     return Settings()
@@ -353,6 +395,8 @@ class MeetingTools:
     def _require_writes(self) -> None:
         if not self.state.settings().mcp.allow_writes:
             raise ToolError(WRITES_OFF_MESSAGE)
+        if self.state.take_moved():
+            raise ToolError(MOVED_MESSAGE)
 
     def _detail(self, meeting_id: int) -> MeetingDetail:
         """The meeting, or the 'not found' error. A hidden private meeting gives exactly the same error."""

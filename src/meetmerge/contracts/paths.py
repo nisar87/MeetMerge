@@ -47,7 +47,13 @@ def write_pointer(home: Path) -> None:
         return
     p = pointer_file()
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(str(home), encoding="utf-8")
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(str(home), encoding="utf-8")
+    try:
+        os.replace(tmp, p)  # the assistants' server reads this file at any moment: it must never see half of it
+    except OSError:  # being read just now
+        p.write_text(str(home), encoding="utf-8")
+        tmp.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True, slots=True)

@@ -261,6 +261,7 @@ class ReasonCode(StrEnum):
     LOCAL_MEMORY = "local_memory"
     LOCAL_DOWNLOAD = "local_download"
     LOCAL_ERROR = "local_error"
+    LOCAL_STUCK = "local_stuck"  # the worker hung and was ended
     AUDIO_MISSING = "audio_missing"
     APP_CLOSED = "app_closed"
     PRIVATE_LOCAL = "private_local"  # information only: private meeting forced to the local engine

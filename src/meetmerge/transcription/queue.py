@@ -101,6 +101,70 @@ def _kill_process_tree(pid: int) -> None:
         pass
 
 
+def _work_done(pid: int) -> tuple[float, int]:
+    """(processor seconds, bytes read and written) of a process and its children so far."""
+    import psutil
+
+    parent = psutil.Process(pid)
+    cpu, data = 0.0, 0
+    for p in [parent, *parent.children(recursive=True)]:
+        try:
+            times, io = p.cpu_times(), p.io_counters()
+            cpu += times.user + times.system
+            data += io.read_bytes + io.write_bytes
+        except psutil.Error:
+            pass
+    return cpu, data
+
+
+class StallWatch:
+    """Notices a local worker that hangs. The progress alone cannot tell: separating the voices of a long meeting
+    reports nothing for a long time, but it keeps the processor busy.
+
+    Stuck = no new progress and no work for QUIET_S, or no new progress for `busy_limit_s` although it works."""
+
+    QUIET_S = 15 * 60.0
+    SAMPLE_S = 60.0
+    MIN_CPU_SHARE = 0.01  # of one core: the threads that only wait and look use less
+    MIN_BYTES = 1024 * 1024
+
+    def __init__(self, handle: WorkerHandle, duration_ms: int, clock: Callable[[], float] = time.monotonic) -> None:
+        self._work = getattr(handle, "work_done", lambda: None)
+        self._clock = clock
+        self.busy_limit_s = 2 * 3600.0 + 2 * duration_ms / 1000
+        self._last_tick = clock()
+        self._last_line: tuple | None = None
+        self._before = self._work()
+        self._sample = self._quiet = self._silent = 0.0
+
+    def stuck(self, lines: list[dict]) -> str:
+        """Call this often, with the new progress lines. Returns what is wrong, or ''."""
+        now = self._clock()
+        passed = min(now - self._last_tick, self.SAMPLE_S)  # a PC that slept for hours is not a stuck worker
+        self._last_tick = now
+        for obj in lines:
+            line = (obj.get("stage"), obj.get("fraction"))
+            if line != self._last_line:
+                self._last_line = line
+                self._quiet = self._silent = 0.0
+        self._silent += passed
+        self._sample += passed
+        if self._sample >= self.SAMPLE_S:
+            after = self._work()
+            if after is None or self._before is None:
+                self._quiet = 0.0  # cannot be measured: only the long limit counts
+            else:
+                cpu, data = after[0] - self._before[0], after[1] - self._before[1]
+                idle = 0 <= cpu < self._sample * self.MIN_CPU_SHARE and 0 <= data < self.MIN_BYTES
+                self._quiet = self._quiet + self._sample if idle else 0.0
+            self._before, self._sample = after, 0.0
+        if self._quiet >= self.QUIET_S:
+            return f"no progress and no work for {int(self._quiet // 60)} minutes"
+        if self._silent >= self.busy_limit_s:
+            return f"no progress for {int(self._silent // 60)} minutes"
+        return ""
+
+
 class ProcessWorker:
     """The real thing: `python -m meetmerge.transcription.worker <control_dir>` at below-normal priority."""
 
@@ -156,6 +220,12 @@ class ProcessWorker:
         with self._lock:
             lines, self._lines = self._lines, []
         return lines
+
+    def work_done(self) -> tuple[float, int] | None:
+        try:
+            return _work_done(self.pid)
+        except Exception:
+            return None
 
     def stderr_tail(self) -> str:
         try:
@@ -242,6 +312,7 @@ class _Running:
     last_db_write: float = 0.0
     last_emit: float = 0.0
     started_wall: float = field(default_factory=time.time)
+    watch: StallWatch | None = None  # local workers; a remote engine has its own time limits
 
 
 # ----------------------------------------------------------------------------- the queue
@@ -268,6 +339,7 @@ class JobQueue:
         self._start_worker: StartWorker = start_worker or self._default_start_worker
         self._poll_seconds = poll_seconds
         self._remote_stop_grace_s = remote_stop_grace_s
+        self._monotonic = time.monotonic  # tests replace it
         self._progress_db_seconds = 1.0  # progress reaches the database at most this often (listeners: 4 times a second)
         self._lock = threading.RLock()
         self._running: dict[int, _Running] = {}
@@ -595,6 +667,12 @@ class JobQueue:
                 continue
             if code is None:
                 self._apply_progress(rj, lines)
+                problem = rj.watch.stuck(lines) if rj.watch is not None else ""
+                if problem:
+                    log.error("job %s is stuck in stage %s: %s; the worker is ended", job_id, rj.job.stage, problem)
+                    rj.handle.terminate()
+                    del self._running[job_id]
+                    self._fail(rj.job, ReasonCode.LOCAL_STUCK, f"{problem} (stage {rj.job.stage})", settings)
                 continue
             lines += rj.handle.read_progress()
             del self._running[job_id]
@@ -864,7 +942,8 @@ class JobQueue:
                 self._fail(job, ReasonCode.REMOTE_ERROR if engine.is_remote else ReasonCode.LOCAL_ERROR, f"the worker could not be started: {e}", settings)
                 continue
             self._running[job.id] = _Running(job=job, handle=handle, engine_id=engine.id, is_remote=engine.is_remote, ctl_dir=ctl_dir,
-                                             last_db_write=time.monotonic())
+                                             last_db_write=time.monotonic(),
+                                             watch=None if engine.is_remote else StallWatch(handle, meeting.duration_ms, self._monotonic))
             if engine.is_remote:
                 remote_busy = True
             else:
@@ -913,9 +992,16 @@ class JobQueue:
             self._paths.jobs_dir.mkdir(parents=True, exist_ok=True)
             worker.write_request(ctl_dir, engine_id, request, settings, meeting_private=False)
             handle = self._start_worker(ctl_dir, engine_id, True)
+            watch = None if engine.is_remote else StallWatch(handle, 0, self._monotonic)
             while True:
-                for obj in handle.read_progress():
+                lines = handle.read_progress()
+                for obj in lines:
                     step(obj)
+                problem = watch.stuck(lines) if watch is not None else ""
+                if problem:
+                    handle.terminate()
+                    return TestResult(False, f"{engine_id}_other", f"the test is stuck: {problem}", (TestStep("run", False),),
+                                      time.monotonic() - started)
                 if handle.poll() is not None:
                     break
                 time.sleep(0.1)
