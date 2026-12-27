@@ -72,6 +72,10 @@ STALL_SECONDS = 2.0  # a stream that should deliver but did not for this long is
 RETRY_SECONDS = 2.0  # a stream without a device tries again this often
 RESCAN_MIN_SECONDS = 30.0  # a full PortAudio restart (interrupts both streams briefly) at most this often
 MAX_WRITE_FAILURES = 5  # consecutive failed writer ticks before the recording is stopped
+MAX_TICK_FAILURES = 50  # the same for a bug (5 s): nothing is being written then, so stop, save and tell the user
+CHOSEN_RETRY_SECONDS = 10.0  # a chosen device that does not open is tried again after this, then after twice as long ...
+CHOSEN_RETRY_MAX_SECONDS = 300.0
+RESCAN_AGAIN_SECONDS = 120.0  # the same for looking again for a device PortAudio does not know
 SLEEP_SECONDS = 10.0  # nothing ran and nothing arrived for this long: the PC was asleep
 SILENT_DB = journal.SILENT_DB
 _EMPTY = np.zeros(0, dtype=np.int16)
@@ -125,6 +129,8 @@ class _Stream:
         self.next_retry_s = 0.0
         self.backoff_s = RETRY_SECONDS
         self.last_tried = ""
+        self.chosen_retry_s = 0.0
+        self.chosen_backoff_s = CHOSEN_RETRY_SECONDS
         self.call_device = ""  # name last sent as CallDevice
 
 
@@ -147,11 +153,12 @@ class _Session:
     last_disk_s: float = 0.0
     disk_warned: bool = False
     write_failures: int = 0
+    tick_failures: int = 0
     problem_reported: bool = False
     event_problem_reported: bool = False
     max_frames: int = journal.WAV_MAX_FRAMES
     next_rescan_s: float = 0.0
-    rescanned_ids: set = field(default_factory=set)
+    rescans: dict[str, tuple[float, float]] = field(default_factory=dict)  # device id -> (not before, next wait)
     writer: threading.Thread | None = None
     watcher: threading.Thread | None = None
     result: RecordingResult | None = None
@@ -562,7 +569,7 @@ class Recorder:
                 reason = "retry"
         elif not wanted:
             reason = "device_removed"
-        elif wanted != slot.device_id:
+        elif wanted != slot.device_id and not (wanted == st.fixed_id and self._stay_on_fallback(s, st, now)):
             reason = "device_changed"
         elif not slot.source.is_alive():
             reason = "stream_died"
@@ -573,6 +580,25 @@ class Recorder:
                 reason = "no_data"
         if reason is not None:
             self._reopen(s, st, wanted, reason, now)
+
+    def _stay_on_fallback(self, s: _Session, st: _Stream, now: float) -> bool:
+        """The chosen device is connected but this stream runs on another one. Try the chosen one from time to time
+        without closing the one that works: a device another program holds must not cut the recording every second."""
+        if now < st.chosen_retry_s:
+            return True
+        if not self._backend().can_open(st.kind, st.fixed_id) and now >= s.next_rescan_s and now >= s.rescans.get(st.fixed_id, (0.0, 0.0))[0]:
+            return False  # just connected: the normal way, with a rescan
+        new = self._open_slot(s, st, device_id=st.fixed_id)
+        if new is None:
+            self._chosen_failed(st, now)
+            return True
+        self._close_source(new)  # it works now: change over the normal way
+        return False
+
+    @staticmethod
+    def _chosen_failed(st: _Stream, now: float) -> None:
+        st.chosen_retry_s = now + st.chosen_backoff_s
+        st.chosen_backoff_s = min(st.chosen_backoff_s * 2, CHOSEN_RETRY_MAX_SECONDS)
 
     def _check_call_device(self, st: _Stream) -> None:
         """Teams, Zoom and others often play on the Windows device for calls, which can be another one than the default
@@ -599,16 +625,22 @@ class Recorder:
             self._close_source(old)
         new: _Slot | None = None
         if wanted:
-            if not backend.can_open(st.kind, wanted) and now >= s.next_rescan_s and wanted not in s.rescanned_ids:
-                # once per device: if a restart of PortAudio does not show it, another one will not either
+            not_before, wait = s.rescans.get(wanted, (0.0, RESCAN_AGAIN_SECONDS))
+            if not backend.can_open(st.kind, wanted) and now >= s.next_rescan_s and now >= not_before:
+                # rarely for the same device: each time the other stream loses a moment
                 s.next_rescan_s = now + RESCAN_MIN_SECONDS
-                s.rescanned_ids.add(wanted)
+                s.rescans[wanted] = (now + wait, wait * 2)
                 self._full_rescan(s, st)
             new = self._open_slot(s, st, device_id=wanted)
             if new is None and st.fixed_id and wanted == st.fixed_id:
                 fallback = backend.default_id(st.kind)
                 if fallback and fallback != wanted:
                     new = self._open_slot(s, st, device_id=fallback)
+                self._chosen_failed(st, now)
+            elif new is not None:
+                s.rescans.pop(wanted, None)
+                if wanted == st.fixed_id:
+                    st.chosen_retry_s, st.chosen_backoff_s = 0.0, CHOSEN_RETRY_SECONDS
         with self._lock:
             if s.finished:
                 self._close_source(new)
@@ -721,11 +753,16 @@ class Recorder:
                 s = self._session
                 if s is not None and not s.finished:
                     stop_reason = self._tick_locked(s)
+                    s.tick_failures = 0
                 elif self._preview is not None:
                     self._preview_tick(self._preview)
         except Exception as e:  # noqa: BLE001 - a bug here must not end the recording
             log.exception("writer tick failed")
             s = self._session
+            if s is not None:
+                s.tick_failures += 1
+                if s.tick_failures >= MAX_TICK_FAILURES:
+                    stop_reason = "error"
             if s is not None and not s.problem_reported:
                 s.problem_reported = True
                 self._emit(RecorderProblem(RecorderErrorCode.INTERNAL, f"{type(e).__name__}: {e}", fatal=False))

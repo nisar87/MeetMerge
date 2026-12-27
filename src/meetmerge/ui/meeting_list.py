@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import date
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractListModel, QItemSelectionModel, QModelIndex, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut, QTextDocument
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -60,9 +60,9 @@ class MeetingListModel(QAbstractListModel):
         self._items: list[tuple[str, MeetingRow | None]] = []  # (heading text, None) or ('', row)
         self._snippets: dict[int, str] = {}
 
-    def set_rows(self, rows: list[MeetingRow], snippets: dict[int, str] | None = None, today: date | None = None) -> None:
-        self.beginResetModel()
-        self._snippets = snippets or {}
+    def set_rows(self, rows: list[MeetingRow], snippets: dict[int, str] | None = None, today: date | None = None) -> bool:
+        """True when the list was built anew. Otherwise only rows changed: scrolling and selection stay as they are."""
+        snippets = snippets or {}
         items: list[tuple[str, MeetingRow | None]] = []
         recording = [r for r in rows if r.status == MeetingStatus.RECORDING]  # pinned at the top
         items += [("", r) for r in recording]
@@ -75,8 +75,22 @@ class MeetingListModel(QAbstractListModel):
                 items.append((heading, None))
                 last = heading
             items.append(("", r))
+        def frame(entries) -> list:
+            return [(h, r.id if r is not None else None) for h, r in entries]
+
+        if frame(items) == frame(self._items) and snippets == self._snippets:
+            old, self._items = self._items, items
+            changed = [i for i, (a, b) in enumerate(zip(old, items)) if a != b]
+            for i in changed:
+                self.dataChanged.emit(self.index(i), self.index(i))
+            if any(items[i][1] is not None and row_is_tall(items[i][1], "") != row_is_tall(old[i][1], "") for i in changed):
+                self.layoutChanged.emit()
+            return False
+        self.beginResetModel()
+        self._snippets = snippets
         self._items = items
         self.endResetModel()
+        return True
 
     def rows(self) -> list[MeetingRow]:
         return [r for _, r in self._items if r is not None]
@@ -302,6 +316,13 @@ class MeetingListPane(QWidget):
         for w in (self.view, self.empty_none, self.empty_search, self.empty_filter):
             self.stack.addWidget(w)
         lay.addWidget(self.stack, 1)
+        self.bin_button = button("", "link", "trash-2")
+        self.bin_button.clicked.connect(actions.open_bin)
+        bin_row = QHBoxLayout()
+        bin_row.setContentsMargins(12, 0, 12, 8)
+        bin_row.addWidget(self.bin_button)
+        bin_row.addStretch(1)
+        lay.addLayout(bin_row)
 
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
@@ -315,6 +336,7 @@ class MeetingListPane(QWidget):
             QShortcut(QKeySequence(key), self.view, activated=slot, context=Qt.ShortcutContext.WidgetShortcut)
         ctx.jobs.job_changed.connect(self._on_job)
         self._refresh_tags()
+        self._refresh_bin()
 
     rename_requested = Signal()
 
@@ -355,6 +377,15 @@ class MeetingListPane(QWidget):
         self.tag_combo.setVisible(bool(tags))  # hidden until at least one tag exists
         self.tag_label.setVisible(bool(tags))
 
+    def _refresh_bin(self) -> None:
+        """The way into the recycle bin, shown only when something is in it."""
+        try:
+            n = len(self._ctx.repo.list_bin())
+        except Exception:  # noqa: BLE001
+            n = 0
+        self.bin_button.setText(t("BIN_LINK", n=n))
+        self.bin_button.setVisible(n > 0)
+
     def _filter(self, text: str) -> MeetingFilter:
         return MeetingFilter(text=text, statuses=tuple(FILTERS[self.filter_combo.currentIndex()][1]),
                              tag=self.tag_combo.currentData() or "", limit=5000)
@@ -364,6 +395,7 @@ class MeetingListPane(QWidget):
         if select is not None:
             self._pending_select = select
         self._refresh_tags()
+        self._refresh_bin()
         query = self.search.text().strip()
         self._generation += 1
         generation = self._generation
@@ -397,9 +429,11 @@ class MeetingListPane(QWidget):
         if private_only:
             rows = [r for r in rows if r.is_private]
         keep = self._pending_select if self._pending_select is not None else self.current_id()
-        self._pending_select = None
+        asked, self._pending_select = self._pending_select is not None, None
+        same_list = query == self.search_query
         self.search_query = query
-        self.model.set_rows(rows, snippets)
+        chosen, scroll = {r.id for r in self.selected_rows()}, self.view.verticalScrollBar().value()
+        rebuilt = self.model.set_rows(rows, snippets)
         self.count_label.setVisible(bool(query))
         if query:
             self.count_label.setText(t("LIB_SEARCH_COUNT", n=len(rows)))
@@ -414,9 +448,25 @@ class MeetingListPane(QWidget):
             self.stack.setCurrentWidget(self.empty_none)
         index = self.model.index_of(keep) if keep is not None else QModelIndex()
         if index.isValid():
-            self.view.setCurrentIndex(index)
-        elif keep is not None:
+            if rebuilt or asked:
+                self.view.setCurrentIndex(index)
+        elif keep is not None and not self._still_there(keep):
             self.selected.emit(None)
+        if rebuilt and same_list and not asked:  # a job made progress or a meeting was added: the user may be reading further down
+            for meeting_id in chosen:
+                other = self.model.index_of(meeting_id)
+                if other.isValid():
+                    self.view.selectionModel().select(other, QItemSelectionModel.SelectionFlag.Select)
+            self.view.doItemsLayout()
+            self.view.verticalScrollBar().setValue(scroll)
+
+    def _still_there(self, meeting_id: int) -> bool:
+        """A meeting that only left the search or the filter stays open: the user may be working in it."""
+        try:
+            self._ctx.repo.get_meeting(meeting_id)
+        except Exception:  # noqa: BLE001 - deleted, or in the recycle bin
+            return False
+        return True
 
     def select(self, meeting_id: int) -> bool:
         index = self.model.index_of(meeting_id)

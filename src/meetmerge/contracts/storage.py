@@ -81,6 +81,16 @@ class StorageStats:
     free_bytes: int
 
 
+@dataclass(frozen=True, slots=True)
+class BinnedMeeting:
+    row: MeetingRow
+    deleted_at: str  # UTC ISO-8601
+
+
+MEETING_LANGUAGE_KEY = "language:{uid}"  # app_state: the language chosen for one meeting in 'Transcribe again'
+BIN_DAYS = 30  # then a deleted meeting is removed for good
+
+
 class Repository(Protocol):
     # ---- lifecycle
     def close(self) -> None: ...
@@ -132,8 +142,23 @@ class Repository(Protocol):
         moves that job to the local engine in the same transaction (TR-6)."""
         ...
 
+    def bin_meeting(self, meeting_id: int) -> None:
+        """ST-9: into the recycle bin. Every other read behaves as if the meeting were gone, its jobs are cancelled, and
+        nothing is removed from the disk. Refused (StorageError) while RECORDING."""
+        ...
+
+    def restore_meeting(self, meeting_id: int) -> None: ...
+
+    def list_bin(self) -> list[BinnedMeeting]:
+        """Newest deletion first."""
+        ...
+
+    def purge_bin(self, days: int = BIN_DAYS) -> int:
+        """Delete for good what has been in the bin for more than `days`. Returns how many meetings."""
+        ...
+
     def delete_meeting(self, meeting_id: int) -> None:
-        """ST-5: removes rows, the audio folder and any job folder. Refused (StorageError) while RECORDING."""
+        """ST-5, for good, in the bin or not: removes rows, the audio folder and any job folder. Refused (StorageError) while RECORDING."""
         ...
 
     def delete_audio(self, meeting_id: int) -> None:
@@ -182,6 +207,14 @@ class Repository(Protocol):
 
     def rename_speaker(self, meeting_id: int, speaker: str, new_name: str) -> Speaker:
         """SP-3. `speaker` is a key ('S1') or a current display name. Applies to all of that speaker's lines."""
+        ...
+
+    def set_lines_speaker(self, meeting_id: int, segment_ids: Sequence[int], speaker_id: int | None) -> Speaker:
+        """SP-5: these lines were said by this speaker of the meeting; None = by somebody new."""
+        ...
+
+    def merge_speakers(self, meeting_id: int, speaker_id: int, into_id: int) -> None:
+        """SP-5: both are one person. All lines go to `into_id`; the other speaker is removed."""
         ...
 
     # ---- summaries and templates

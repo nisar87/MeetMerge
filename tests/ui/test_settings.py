@@ -24,6 +24,7 @@ VALUES = {
     "transcription.upload_notice_accepted": True,
     "transcription.after_retries": "wait",
     "transcription.language": "de",
+    "transcription.vocabulary": ["Acme", "Zürich"],
     "engine.local.model": "medium",
     "engine.local.device": "cpu",
     "engine.local.compute_type": "float32",

@@ -137,6 +137,21 @@ class Install:
         except OSError as e:
             raise InstallError("install", f"could not switch versions: {e}") from e
 
+    def previous(self, running: str) -> str | None:
+        """The newest complete version older than `running` that is still on the disk."""
+        names = [d.name for d in self.versions.glob("*") if re.fullmatch(r"\d+(\.\d+){1,3}", d.name) and self.is_ready(d.name)]
+        older = [n for n in names if is_newer(running, n)]
+        return max(older, key=parse_version, default=None)
+
+    def data_support(self, version: str) -> tuple[int, bool]:
+        """(newest database version that `version` can open, whether it knows the recycle bin)."""
+        out = self._run([str(self.versions / version / "Scripts" / "python.exe"), "-c",
+                         "from meetmerge.contracts import storage as s; print(s.SCHEMA_VERSION, int(hasattr(s, 'BIN_DAYS')))"]).split()
+        try:
+            return int(out[-2]), out[-1] == "1"
+        except (IndexError, ValueError) as e:
+            raise InstallError("back", f"version {version} did not answer: {out!r}") from e
+
     def repair(self) -> None:
         """The PC went off in the middle of `switch_to`: put `current` back."""
         old = self.root / "current.old"

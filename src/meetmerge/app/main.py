@@ -28,12 +28,15 @@ from ..ui.main_window import MainWindow
 from ..ui.settings.window import SettingsWindow
 from ..ui.texts import t
 from ..ui.tray import TrayController, draw_tray_pixmap
-from .. import updates
+from .. import __version__, updates
 from . import bridge
 from .autostart import Autostart
 from .services import AppServices, StartupReport
+from .update_model import switch_back
 
 log = logging.getLogger("meetmerge.app")
+SAVE_RETRY_MS = 5 * 60 * 1000
+SIGN_OUT_MS = 30 * 1000  # longer than Windows needs to end the session
 BACKUP_CHECK_MS = 60 * 60 * 1000  # the app stays in the tray for days
 STILL_RUNNING_KEY = "ui.still_running_shown"
 
@@ -77,10 +80,15 @@ class Application(QObject):
         ctx.show_jobs.connect(self.show_jobs)
         ctx.quit_requested.connect(self.request_quit)
         ctx.restart_requested.connect(self.restart)
+        ctx.updates.went_back.connect(ctx.restart_to_update)  # not when a recording was started meanwhile
         self.window.hidden_by_user.connect(self._on_window_hidden)
         self._backup_timer = QTimer(self)
         self._backup_timer.setInterval(BACKUP_CHECK_MS)
         self._backup_timer.timeout.connect(services.backup_if_due)
+        self._backup_timer.timeout.connect(self._purge_bin)
+        self._save_timer = QTimer(self)
+        self._save_timer.setInterval(SAVE_RETRY_MS)
+        self._save_timer.timeout.connect(self._retry_saving)
 
     # ---- start
     def _window_in_front(self) -> bool:
@@ -96,6 +104,13 @@ class Application(QObject):
         elif not in_tray:
             self.show_main()
 
+    def _retry_saving(self) -> None:
+        bridge.run_async(self.services.retry_saving, None, lambda e: log.warning("retry of saving: %r", e))
+
+    def _purge_bin(self) -> None:
+        bridge.run_async(self.services.purge_bin, lambda n: self.ctx.changed() if n else None,
+                         lambda e: log.warning("recycle bin: %r", e))
+
     def _startup(self) -> StartupReport:
         self.services.startup()
         return self.services.last_startup
@@ -106,6 +121,8 @@ class Application(QObject):
         for meeting_id in report.recovered:
             self._tell_recovered(meeting_id)
         self._backup_timer.start()
+        self._save_timer.start()
+        self._purge_bin()  # before the backup, which must not copy what is removed now
         self.services.backup_if_due()
         if report.http_error:
             self.ctx.message.emit(t("AI_HTTP_START_FAIL"))
@@ -254,6 +271,17 @@ class Application(QObject):
         self._close_ui()
         self.services.shutdown()  # Windows does not wait: save before returning
         self.close()
+        # Another program can still stop the sign-out. Then this process, which has closed everything, must be replaced.
+        self._sign_out_timer = QTimer(self)
+        self._sign_out_timer.setSingleShot(True)
+        self._sign_out_timer.timeout.connect(self._sign_out_was_cancelled)
+        self._sign_out_timer.start(SIGN_OUT_MS)
+
+    def _sign_out_was_cancelled(self) -> None:
+        log.info("Windows did not sign out: starting again")
+        self.release_instance()
+        self.relaunch()
+        self.on_exit()
 
     def _close_ui(self) -> None:
         self.quitting = True
@@ -272,6 +300,7 @@ class Application(QObject):
 
     def close(self) -> None:
         self._backup_timer.stop()
+        self._save_timer.stop()
         self.ctx.close()
         self.tray.close()
 
@@ -282,6 +311,37 @@ def relaunch() -> None:
         QProcess.startDetached(str(install.current / "Scripts" / updates.install.GUI_EXE), [])  # the version in use now
     else:
         QProcess.startDetached(sys.executable, ["-m", "meetmerge.app"])
+
+
+def start_failed(paths: AppPaths) -> bool:
+    """Tell the user, and offer the version before this one. True when that version is now in use."""
+    box = QMessageBox(QMessageBox.Icon.Critical, t("APP_NAME"), t("ERR_DB", path=str(paths.home)), QMessageBox.StandardButton.Close)
+    install = updates.find_install()
+    version = install.previous(__version__) if install is not None else None
+    back = None
+    if version is not None:
+        box.setInformativeText(t("UPD_START_FAILED", version=version))
+        back = box.addButton(t("UPD_BTN_BACK", version=version), QMessageBox.ButtonRole.AcceptRole)
+    box.exec()
+    if back is None or box.clickedButton() is not back:
+        return False
+    from .. import storage
+
+    repo = None
+    try:
+        repo = storage.open_repository(paths)
+    except Exception as e:  # noqa: BLE001 - perhaps the very reason why the app did not start
+        log.warning("the recycle bin could not be read: %r", e)
+    try:
+        switch_back(install, version, repo)
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.exception("going back to %s failed", version)
+        QMessageBox.critical(None, t("APP_NAME"), t("UPD_ERR_TOO_OLD" if getattr(e, "code", "") == "too_old" else "UPD_ERR_BACK"))
+        return False
+    finally:
+        if repo is not None:
+            repo.close()
 
 
 def start_updates(application: Application) -> None:
@@ -388,9 +448,11 @@ def main(argv: list[str] | None = None) -> int:
         application = Application(services)
     except Exception:  # noqa: BLE001 - without a window the user would see nothing at all
         log.exception("the app could not start")
-        QMessageBox.critical(None, t("APP_NAME"), t("ERR_DB", path=str(paths.home)))
+        back = start_failed(paths)
         if instance is not None:
             instance.release()
+        if back:
+            relaunch()
         return 1
 
     application.release_instance = instance.release

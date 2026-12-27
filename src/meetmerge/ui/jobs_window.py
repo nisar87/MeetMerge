@@ -4,6 +4,7 @@ buttons Cancel / Try now / Try again / Use this PC / Review / Details. OWNER: D.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from PySide6.QtCore import Qt
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..contracts.jobs import JobChanged
 from ..contracts.types import ACTIVE_JOB_STATES, JobInfo, JobState, MeetingRow
 from . import fmt, status
 from .actions import MeetingActions
@@ -196,8 +198,25 @@ class JobsWindow(QWidget):
                                  minutes=self._ctx.settings().engine.remote.max_minutes)
 
     def _on_db(self) -> None:
-        if self.isVisible():
+        if not self.isVisible():
+            return
+        jobs = self._list()
+        if [self._key(j) for j in jobs] != [self._key(j) for j in self._jobs] or any(self._row(j.meeting_id) != self._titles.get(j.meeting_id) for j in jobs):
             self.reload()
+        else:  # only progress: a rebuilt table would swallow a click
+            for job in jobs:
+                self._on_job(JobChanged(job))
+
+    @staticmethod
+    def _key(job: JobInfo) -> tuple:
+        return job.id, job.meeting_id, job.state, job.engine, job.model, job.reason, job.reason_detail
+
+    def _row(self, meeting_id: int):
+        """The meeting without its job, whose progress changes all the time."""
+        try:
+            return replace(self._ctx.repo.get_meeting(meeting_id).row, active_job=None)
+        except Exception:  # noqa: BLE001
+            return None
 
     def showEvent(self, event) -> None:
         self.reload()
@@ -208,10 +227,9 @@ class JobsWindow(QWidget):
         self._titles = {}
         for job in self._jobs:
             if job.meeting_id not in self._titles:
-                try:
-                    self._titles[job.meeting_id] = self._ctx.repo.get_meeting(job.meeting_id).row
-                except Exception:  # noqa: BLE001
-                    pass
+                row = self._row(job.meeting_id)
+                if row is not None:
+                    self._titles[job.meeting_id] = row
         positions = self._positions()
         self._cells = {}
         self.table.setRowCount(0)

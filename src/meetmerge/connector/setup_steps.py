@@ -177,12 +177,14 @@ def chatgpt_web_guide(settings: Settings, token: str | None) -> SetupGuide:
         "work. If you only need a summary, \"Copy for AI\" is easier and safer.",
         steps=(
             "Turn on the web connector above.",
-            "Tick \"Let other devices connect\" and \"Accept the token in the address\".",
+            "Tick \"Accept the token in the address\". Leave \"Let other devices connect\" off: the tunnel runs on this PC.",
             f"Publish port {int(settings.mcp.http.port)} of this PC with a tunnel service of your choice. "
-            "It gives you a public https address. The app does not do this for you.",
+            "It gives you a public https address. The app does not do this for you. In the tunnel program, set the "
+            "host header to localhost (cloudflared: --http-host-header localhost, ngrok: --host-header=localhost); "
+            "without it the app refuses the connection.",
             "In ChatGPT open Plugins, press +, choose \"Add custom MCP server\", and enter this address: {block:0}",
             "For authentication choose \"No authentication\".",
-            "When you no longer need it, untick both options again and make a new token.",
+            "When you no longer need it, untick that option again and make a new token.",
         ),
         blocks=(SetupBlock("Server address", address),),
         warning="Anyone who learns this address can read your meetings. The address can end up in the records of the "

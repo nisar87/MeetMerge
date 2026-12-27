@@ -70,7 +70,7 @@ def test_markdown_export(seeded):
     transcript = md.split("## Transcript\n\n", 1)[1].split("\n\n## ", 1)[0].splitlines()
     assert transcript[0] == "[0:00:01] Speaker 1: Good morning everyone.  "  # two spaces = a Markdown line break
     assert len(transcript) == 7 and all(line.endswith("  ") for line in transcript)
-    assert "- [0:00:30] device_changed (system): new_name: Speakers, old_name: Headset" in lines
+    assert "- [0:00:30] The audio device changed (meeting sound)" in lines
     assert md.endswith("\n") and not md.endswith("\n\n")
 
     private = render_export(repo, ids.private, "md")

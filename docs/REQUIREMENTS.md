@@ -80,7 +80,7 @@ Priority: **M** = must have in version 1, **S** = should have, **L** = later.
 | SP-4 | M | Speaker separation can be switched off in settings; then all system audio is one speaker ("Others"). |
 | SP-5 | S | The user can merge two speakers, or reassign one line to another speaker. |
 | SP-6 | S | If the user is on loudspeakers (not headphones), their mic also hears the other people. The app removes these duplicate lines from the mic stream. |
-| SP-7 | L | Remember a voice across meetings so a named speaker is recognised next time. |
+| SP-7 | L | Remember a voice across meetings: the app suggests the name of a speaker the user named before, and the user confirms. Off by default. Voices stay on this PC, and the user can delete them. |
 
 ### 4.4 Storage
 
@@ -90,10 +90,11 @@ Priority: **M** = must have in version 1, **S** = should have, **L** = later.
 | ST-2 | M | Each meeting has: title, date, duration, tags, notes, privacy flag, consent flag, status, engine used, audio files, transcript, speakers, summaries. |
 | ST-3 | M | Full-text search across all transcripts and summaries. |
 | ST-4 | M | The database survives a crash without corruption (write-ahead logging, transactions). |
-| ST-5 | M | Deleting a meeting removes its audio, transcript and summaries, after a confirmation. |
+| ST-5 | M | Deleting a meeting moves it to the recycle bin, after a confirmation. From there it can be deleted for good, with its audio, transcript and summaries. |
 | ST-6 | M | Export a meeting as Markdown, plain text and JSON. |
 | ST-7 | S | Export subtitles (SRT) and a Word document. |
 | ST-8 | S | One-click backup of all meetings to a chosen folder, and an automatic daily backup. A backup can be opened as a data folder. |
+| ST-9 | S | A deleted meeting stays in a recycle bin for 30 days and can be brought back. Assistants cannot see it. |
 
 ### 4.5 Meeting library window
 

@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from datetime import date, datetime
+from datetime import date, datetime, time, timezone
 from pathlib import Path
 from typing import Any, Callable, TypedDict
 
@@ -261,11 +261,19 @@ class ConnectorState:
 # --------------------------------------------------------------------------- converters
 
 
+def local_time(stored: str) -> str:
+    """'2026-12-25T07:30:12Z' -> '2026-12-25T12:30:12+05:00': the time the user saw on the clock of this PC."""
+    try:
+        return datetime.fromisoformat(stored.replace("Z", "+00:00")).astimezone().isoformat(timespec="seconds")
+    except ValueError:
+        return stored
+
+
 def meeting_json(row: MeetingRow) -> MeetingJson:
     return {
         "id": row.id,
         "title": row.title,
-        "started_at": row.started_at,
+        "started_at": local_time(row.started_at),
         "duration": format_time(row.duration_ms),
         "duration_ms": row.duration_ms,
         "tags": list(row.tags),
@@ -287,7 +295,7 @@ def summary_head_json(summary: SummaryRow) -> SummaryHeadJson:
         "id": summary.id,
         "template": summary.template_slug,
         "author": summary.author,
-        "created_at": summary.created_at,
+        "created_at": local_time(summary.created_at),
     }
 
 
@@ -296,7 +304,7 @@ def summary_json(summary: SummaryRow) -> SummaryJson:
         "id": summary.id,
         "template": summary.template_slug,
         "author": summary.author,
-        "created_at": summary.created_at,
+        "created_at": local_time(summary.created_at),
         "content": summary.content_md,
     }
 
@@ -352,17 +360,23 @@ def _not_found(meeting_id: int) -> ToolError:
 
 
 def _clean_date(value: str, name: str) -> str:
+    """A day of the user's calendar (or a full time) -> the stored form, UTC. `date_to` includes the whole day."""
     value = (value or "").strip()
     if not value:
         return ""
     try:
         if len(value) <= 10:
-            date.fromisoformat(value)
+            when = datetime.combine(date.fromisoformat(value), time.max if name == "date_to" else time.min)
         else:
-            datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+            when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, OverflowError):
         raise ToolError(f"{name} must be a date like 2026-12-25 (or a full ISO date and time).") from None
-    return value
+
+
+def _weight(text: str) -> int:
+    """Room a text takes for an assistant, in English characters: Urdu, Arabic or Chinese letters need about three times as much."""
+    return len(text) + 2 * sum(1 for ch in text if ch > "\u024f")
 
 
 def _one_line(text: str) -> str:
@@ -478,7 +492,7 @@ class MeetingTools:
         page: list[SegmentRow] = []
         used = 0
         for seg in selected:
-            cost = (len(seg.text) + len(seg.speaker_name) + JSON_SEGMENT_OVERHEAD) if as_json else (len(format_line(seg)) + 1)
+            cost = (_weight(seg.text) + _weight(seg.speaker_name) + JSON_SEGMENT_OVERHEAD) if as_json else (_weight(format_line(seg)) + 1)
             if page and used + cost > budget:
                 break
             page.append(seg)
@@ -517,17 +531,35 @@ class MeetingTools:
         rows = [r for r in repo.list_meetings(flt) if allow or not r.is_private]
         return {"meetings": [meeting_json(r) for r in rows], "total": int(repo.count_meetings(flt))}
 
+    def _search(self, query: str, limit: int) -> list:
+        """Every word must match. When nothing has all of them (assistants like to search with whole questions), the meetings
+        with the most of the words come first."""
+        repo, private = self.state.repo(), self._allow_private()
+        hits = list(repo.search(query, include_private=private, limit=limit))
+        words = list(dict.fromkeys(w.lower() for w in re.findall(r"\w+", query) if len(w) > 2 or not w.isascii()))[:12]
+        if hits or len(words) < 2:
+            return hits
+        found: dict[int, list] = {}
+        for word in words:
+            seen: set[int] = set()
+            for h in repo.search(word, include_private=private, limit=MAX_SEARCH_LIMIT):
+                if h.meeting_id not in seen:
+                    seen.add(h.meeting_id)
+                    found.setdefault(h.meeting_id, []).append(h)
+        best = sorted(found.values(), key=lambda hs: (len(hs), hs[0].started_at), reverse=True)
+        return [h for hs in best for h in hs][:limit]
+
     def search_meetings(self, query: str, limit: int = 20) -> SearchResultsJson:
         if not query.strip():
             raise ToolError("Give some words to search for.")
         limit = max(1, min(int(limit), MAX_SEARCH_LIMIT))
-        hits = self.state.repo().search(query, include_private=self._allow_private(), limit=limit)
+        hits = self._search(query, limit)
         visible = self._visible_ids([h.meeting_id for h in hits])
         results: list[SearchHitJson] = [
             {
                 "meeting_id": h.meeting_id,
                 "title": h.meeting_title,
-                "started_at": h.started_at,
+                "started_at": local_time(h.started_at),
                 "kind": h.kind,
                 "time": format_time(h.start_ms) if h.start_ms is not None else None,
                 "snippet": h.snippet,
@@ -598,7 +630,7 @@ class MeetingTools:
     def search(self, query: str) -> DeepSearchJson:
         if not query.strip():
             return {"results": []}
-        hits = self.state.repo().search(query, include_private=self._allow_private(), limit=50)
+        hits = self._search(query, 50)
         visible = self._visible_ids([h.meeting_id for h in hits])
         seen: dict[int, DeepSearchItemJson] = {}
         for h in hits:
@@ -616,7 +648,7 @@ class MeetingTools:
         row = detail.row
         metadata: dict[str, Any] = {
             "meeting_id": row.id,
-            "started_at": row.started_at,
+            "started_at": local_time(row.started_at),
             "duration": format_time(row.duration_ms),
             "tags": list(row.tags),
             "speakers": [s.name for s in detail.speakers],
@@ -749,12 +781,13 @@ class MeetingTools:
 
 _DESCRIPTIONS: dict[str, str] = {
     "list_meetings": (
-        "List recorded meetings, newest first. Returns id, title, start time (UTC), duration, tags, status and "
+        "List recorded meetings, newest first. Returns id, title, start time (local time of the user's PC), duration, tags, status and "
         "whether a transcript exists. `total` is the number of meetings that match; use `offset` to page. "
-        "Filters: date_from / date_to (YYYY-MM-DD), tag, status (for example 'ready' = has a transcript)."
+        "Filters: date_from / date_to (YYYY-MM-DD, days of the user's calendar, both included), tag, status (for example 'ready' = has a transcript)."
     ),
     "search_meetings": (
-        "Full-text search over transcripts, summaries, titles, notes and tags. Every word must match. "
+        "Full-text search over transcripts, summaries, titles, notes and tags. Use a few key words, not a "
+        "whole question. If no place has every word, the meetings with the most of the words come first. "
         "Each hit gives the meeting, the kind of hit, the transcript time for spoken lines, and a snippet "
         "with the match between [[ and ]]."
     ),

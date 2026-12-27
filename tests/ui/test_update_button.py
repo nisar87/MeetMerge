@@ -17,6 +17,16 @@ def release(version="9.9.0"):
 class FakeInstall:
     def __init__(self, error=None):
         self.error, self.done = error, []
+        self.old, self.support, self.switched = None, (1, True), []
+
+    def previous(self, running):
+        return self.old
+
+    def data_support(self, version):
+        return self.support
+
+    def switch_to(self, version):
+        self.switched.append(version)
 
     def install(self, rel, progress):
         progress("packages", 40)
@@ -108,6 +118,42 @@ def test_automatic_check_follows_the_setting(app, model):
     assert not model._timer.isActive()
 
 
-@pytest.mark.parametrize("code", ["offline", "bad_release", "download", "disk", "install"])
+@pytest.mark.parametrize("code", ["offline", "bad_release", "download", "disk", "install", "back", "too_old"])
 def test_every_error_has_a_text(code):
     assert has("UPD_ERR_" + code.upper())
+
+
+def test_go_back_restarts_as_the_older_version(app, env, model, pump):
+    page = about(app)
+    assert page.back_button.isHidden()
+    model.install_.old, model.install_.support = "0.1.0", (1, False)
+    mid = env.repo.create_meeting("20260101-100000-aaaaaa", "Old", "2026-01-01T10:00:00Z")
+    env.repo.bin_meeting(mid)
+    model.changed.emit()
+    assert not page.back_button.isHidden() and page.back_button.text() == "Go back to version 0.1.0"
+    page.back_button.click()
+    pump()
+    assert model.install_.switched == ["0.1.0"] and app.exits == ["relaunch", True]
+    assert env.repo.list_bin() == []  # that version has no bin: nothing may vanish later
+
+
+def test_go_back_is_refused_when_the_older_version_cannot_read_the_data(app, model):
+    page = about(app)
+    model.install_.old, model.install_.support = "0.1.0", (0, True)
+    model.go_back(app.services.repo)
+    assert model.state == upd.FAILED and model.error == "too_old"
+    assert model.install_.switched == [] and app.exits == [] and "cannot open your meetings" in page.update_label.text()
+
+
+@pytest.mark.parametrize("click_back", [True, False])
+def test_app_that_cannot_start_offers_the_older_version(app, env, monkeypatch, click_back):
+    from meetmerge.app import main as m
+
+    install = FakeInstall()
+    install.old = "0.1.0"
+    monkeypatch.setattr(m.updates, "find_install", lambda: install)
+    monkeypatch.setattr(m.QMessageBox, "exec", lambda self: 0)
+    monkeypatch.setattr(m.QMessageBox, "clickedButton", lambda self: next(
+        b for b in self.buttons() if b.text().startswith("Go back") == click_back))
+    assert m.start_failed(env.services.paths) is click_back
+    assert install.switched == (["0.1.0"] if click_back else [])

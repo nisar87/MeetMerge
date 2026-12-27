@@ -228,8 +228,9 @@ class FakeBackend:
         self.defaults[kind] = device_id
 
     def source(self, kind: StreamKind) -> FakeSource:
-        """The source opened most recently for this stream."""
-        return self.sources[kind][-1]
+        """The source in use: the one opened most recently that is still open."""
+        every = self.sources[kind]
+        return next((s for s in reversed(every) if not s.closed), every[-1])
 
     # --- AudioBackend
     def list_devices(self) -> DeviceList:

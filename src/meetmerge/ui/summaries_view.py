@@ -90,6 +90,8 @@ class SummariesView(QWidget):
         self.set_summaries([])
 
     def set_summaries(self, summaries: list[SummaryRow], can_copy_for_ai: bool = True) -> None:
+        if self._summaries and list(summaries) == self._summaries:
+            return  # nothing new: do not move the text somebody is reading
         keep = self.current_id()
         self._summaries = list(summaries)  # newest first
         self.picker.blockSignals(True)

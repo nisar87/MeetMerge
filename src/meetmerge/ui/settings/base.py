@@ -33,7 +33,6 @@ NOT_USER_FACING: dict[str, str] = {
     "version": "file format version, written by the store",
     "general.hotkey": "later (REC-11)",
     "general.consent_reminder": "later (REC-12)",
-    "transcription.vocabulary": "later (TR-13)",
     "summary.auto_enabled": "later (AI-7)",
     "summary.provider": "later (AI-7)",
     "summary.base_url": "later (AI-7)",

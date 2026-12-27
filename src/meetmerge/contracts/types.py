@@ -86,6 +86,7 @@ class MeetingDetail:
     language: str | None
     events: tuple[MeetingEvent, ...]
     echo_lines: int = 0  # microphone lines left out of the current transcript because they repeated the meeting sound (SP-6)
+    unseparated: bool = False  # the voices should have been separated, but that failed: all other people are 'Others'
 
 
 @dataclass(frozen=True, slots=True)

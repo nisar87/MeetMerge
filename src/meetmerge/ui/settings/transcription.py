@@ -33,6 +33,7 @@ from ...contracts.settings import (
 )
 from ...contracts.types import TestResult
 from .. import dialogs, fmt, icons
+from ..saved_voices import SavedVoicesDialog
 from ..texts import has, t
 from ..widgets import Banner, TestRow, button, icon_button, label, switch
 from .base import SettingsPage, field_row, hinted_check, inline_row
@@ -221,9 +222,27 @@ class TranscriptionPage(SettingsPage):
         lay.addLayout(field_row(t("TRX_LANG_LBL"), self.language, t("TRX_LANG_HINT")))
         self.separate = self.bind_check("transcription.diarization", switch(t("TRX_SEPARATE")))
         lay.addLayout(hinted_check(self.separate, t("TRX_SEPARATE_HINT")))
-        # Room for later: Special words (TR-13).
+        self.voices_box = self.bind_check("transcription.remember_voices", switch(t("TRX_VOICES")))
+        lay.addLayout(hinted_check(self.voices_box, t("TRX_VOICES_HINT")))
+        self.voices_button = button("")
+        self.voices_button.clicked.connect(self._open_voices)
+        lay.addWidget(self.voices_button, 0, Qt.AlignmentFlag.AlignLeft)
+        self._show_voices()
+        self.ctx.db.changed.connect(self._show_voices)
+        lay.addSpacing(12)
+        self.words = QPlainTextEdit()
+        self.words.setFixedHeight(96)
+        self.words.setAccessibleName(t("TRX_WORDS_LBL"))
+        lay.addLayout(field_row(t("TRX_WORDS_LBL"), self.bind_lines("transcription.vocabulary", self.words), t("TRX_WORDS_HINT")))
         lay.addStretch(1)
         self.tabs.addTab(page, t("TRX_TAB_GENERAL"))
+
+    def _show_voices(self) -> None:
+        self.voices_button.setText(t("TRX_VOICES_BTN", n=len(self.ctx.services.voices.names())))
+
+    def _open_voices(self) -> None:
+        SavedVoicesDialog(self.ctx.services.voices, self.window()).exec()
+        self._show_voices()
 
     def _order_engines(self) -> list[str]:
         return [self.order_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.order_list.count())]

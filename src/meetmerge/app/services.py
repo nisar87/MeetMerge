@@ -36,19 +36,23 @@ from ..contracts.recorder import (
     RecorderControl,
     RecorderError,
     RecorderErrorCode,
+    RecorderProblem,
     RecorderState,
     RecordingResult,
     RecordingStopped,
     StartRequest,
+    StateChanged,
 )
 from ..contracts.settings import SecretStore, Settings, SettingsStore
 from ..contracts.storage import Repository, StorageError
 from ..contracts.types import JobState, MeetingStatus, utc_now_iso
 from ..ui import fmt
+from .voices import Voices
 
 log = logging.getLogger("meetmerge.app.services")
 LATE_RECOVERY_SECONDS = 600.0
 LATE_RECOVERY_POLL_SECONDS = 2.0
+SAVE_RETRY_SECONDS, SAVE_RETRY_MAX_SECONDS = 240.0, 6 * 3600.0
 BACKUP_STATE_KEY = "backup_state"
 BACKUP_WARN_DAYS = 3  # a USB disk that is not connected for a day is normal
 
@@ -175,6 +179,9 @@ class AppServices:
         self._current_uid: str | None = None
         self._stored: dict[str, int] = {}  # uid -> meeting id, for results already stored
         self._user_stop = False
+        self._unstored: dict[str, RecordingResult] = {}  # finished, but the database did not take them yet
+        self._unconverted: dict[int, tuple[Path, float, float]] = {}  # meeting -> (folder, not before, next wait)
+        self._recorder_died = False
         self._threads: list[threading.Thread] = []
         self._listeners: list[AppListener] = []
         self._settings: Settings | None = None
@@ -186,6 +193,7 @@ class AppServices:
         self._backup_thread: threading.Thread | None = None
         self._backup_status: BackupStatus | None = None
         self._backup_warned = ""  # local date: one warning a day
+        self.voices = Voices(repo, paths, self.settings)
         self._unsub_recorder = recorder.subscribe(self._on_recorder_event)
         self._unsub_settings = settings_store.subscribe(self._on_settings_saved)
 
@@ -270,9 +278,10 @@ class AppServices:
             row = self.repo.get_meeting_by_uid(uid)
             try:
                 result = ops.recover_folder(folder)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001 - a full disk, a locked file: the audio is there, the next start tries again
                 log.exception("recovery of %s failed", uid)
-                result = None
+                report.failures.append(RecoveryFailure(uid, row.started_at if row else _uid_to_iso(uid), folder))
+                continue
             if result is None:
                 if row is not None:
                     self.repo.mark_audio_missing(row.id)
@@ -440,6 +449,38 @@ class AppServices:
                 self._store_result(event.result)
             except Exception:  # noqa: BLE001
                 log.exception("storing a finished recording failed (%s)", event.result.meeting_uid)
+        elif isinstance(event, RecorderProblem):
+            self._recorder_died = event.fatal and event.code == RecorderErrorCode.PROCESS_DIED
+        elif isinstance(event, StateChanged) and event.state == RecorderState.IDLE and self._recorder_died:
+            self._recorder_died = False
+            if self._current_uid is not None:  # nothing could be recovered now: the next start of the app tries again
+                self._release_current(self._current_uid)
+
+    def _release_current(self, uid: str) -> None:
+        """This recording is over, whatever happens to its result: the next one may start."""
+        with self._lock:
+            if self._current_uid != uid:
+                return
+            self._current_id = self._current_uid = None
+        try:
+            self.queue.set_recording_active(False)
+        except Exception:  # noqa: BLE001
+            log.exception("queue.set_recording_active failed")
+
+    def retry_saving(self) -> None:
+        """Called every few minutes: store and convert the recordings for which that failed."""
+        if self._closed or self.backup_running():
+            return
+        for uid, result in list(self._unstored.items()):
+            try:
+                self._store_result(result)
+            except Exception as e:  # noqa: BLE001
+                log.warning("recording %s still cannot be stored: %r", uid, e)
+        for meeting_id, (folder, not_before, _wait) in list(self._unconverted.items()):
+            if time.monotonic() >= not_before and not any(th.is_alive() for th in self._threads):
+                thread = threading.Thread(target=self._finalize, args=(meeting_id, folder), name=f"finalize-{folder.name}", daemon=True)
+                self._threads.append(thread)
+                thread.start()
 
     def _store_result(self, result: RecordingResult) -> int:
         """Store a finished recording exactly once, whoever reports it first (stop_meeting or the
@@ -452,19 +493,22 @@ class AppServices:
                 is_current = uid == self._current_uid
                 meeting_id = self._current_id if is_current else None
                 by_user = self._user_stop if is_current else False
-            if meeting_id is None:
-                row = self.repo.get_meeting_by_uid(uid)
-                meeting_id = row.id if row else self.repo.create_meeting(
-                    uid, fmt.default_title(fmt.parse_utc(result.started_at)), result.started_at)
-            self.repo.finish_recording(meeting_id, result)
+            try:
+                if meeting_id is None:
+                    row = self.repo.get_meeting_by_uid(uid)
+                    meeting_id = row.id if row else self.repo.create_meeting(
+                        uid, fmt.default_title(fmt.parse_utc(result.started_at)), result.started_at)
+                self.repo.finish_recording(meeting_id, result)
+            except Exception:
+                first = uid not in self._unstored
+                self._unstored[uid] = result
+                self._release_current(uid)
+                if first:
+                    self._emit(MeetingFinalized(meeting_id or 0, False))
+                raise
+            self._unstored.pop(uid, None)
             self._stored[uid] = meeting_id
-            if is_current:
-                with self._lock:
-                    self._current_id = self._current_uid = None
-                try:
-                    self.queue.set_recording_active(False)
-                except Exception:  # noqa: BLE001
-                    log.exception("queue.set_recording_active failed")
+            self._release_current(uid)
             title = ""
             try:
                 title = self.repo.get_meeting(meeting_id).row.title
@@ -478,14 +522,19 @@ class AppServices:
 
     def _finalize(self, meeting_id: int, folder: Path) -> bool:
         """Journal -> FLAC, then mark the audio final and queue the transcription. If the conversion
-        fails the journal files stay; the meeting keeps status 'saving' and the next start tries again."""
+        fails the journal files stay; the meeting keeps status 'saving', and `retry_saving` or the next start tries again."""
         try:
             final = self.audio_ops.finalize_recording(folder)
             self.repo.set_audio_final(meeting_id, final)
         except Exception:  # noqa: BLE001
             log.exception("finalize failed for meeting %d", meeting_id)
-            self._emit(MeetingFinalized(meeting_id, False))
+            first = meeting_id not in self._unconverted
+            wait = SAVE_RETRY_SECONDS if first else self._unconverted[meeting_id][2]
+            self._unconverted[meeting_id] = (folder, time.monotonic() + wait, min(wait * 2, SAVE_RETRY_MAX_SECONDS))
+            if first:  # told once
+                self._emit(MeetingFinalized(meeting_id, False))
             return False
+        self._unconverted.pop(meeting_id, None)
         try:
             if self.settings().transcription.auto_transcribe:
                 self.queue.enqueue(meeting_id)
@@ -511,7 +560,7 @@ class AppServices:
     def is_busy(self) -> bool:
         """True while a recording, a conversion or a transcription job is running (D-10)."""
         self._threads = [t for t in self._threads if t.is_alive()]
-        return self._starting or self.is_recording() or bool(self._threads) or self.backup_running() or self.has_running_job()
+        return self._starting or self.is_recording() or bool(self._threads) or self.backup_running() or self.voices.busy() or self.has_running_job()
 
     # ---- backup (ST-8)
     def backup_running(self) -> bool:
@@ -575,7 +624,7 @@ class AppServices:
                 log.warning("daily copy of the database: %s", e)
                 error = e
             if folder:
-                skip = {row.uid for row in self.repo.unfinished_recordings()}
+                skip = {row.uid for row in self.repo.unfinished_recordings() if row.id not in self._unconverted}
                 # A meeting always comes first: the disk belongs to the recorder then.
                 backup.run_backup(self.repo, self.paths, Path(folder), skip=skip, on_progress=progress,
                                   should_stop=lambda: self._closed or self._current_id is not None)
@@ -720,6 +769,15 @@ class AppServices:
             self.apply_http_server(restart=True)
         return token
 
+    def purge_bin(self) -> int:
+        """Remove for good what has been in the recycle bin too long. At start-up and every hour, off the UI thread."""
+        if self.is_recording() or self.backup_running():
+            return 0  # an hour later is soon enough
+        n = self.repo.purge_bin()
+        if n:
+            log.info("recycle bin: %d old meetings removed", n)
+        return n
+
     def run_retention_now(self) -> int:
         return self.storage_ops.run_retention(self.repo, self.settings())
 
@@ -735,6 +793,7 @@ class AppServices:
             except Exception:  # noqa: BLE001
                 log.exception("stopping the recording at exit failed")
         self._closed = True
+        self.voices.close()
         if self._backup_thread is not None:
             self._backup_thread.join(20.0)  # it stops at the next megabyte
         self.wait_background(60.0)  # the conversion also queues the job, which then runs at the next start

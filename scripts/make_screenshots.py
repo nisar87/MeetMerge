@@ -4,7 +4,7 @@
 
 Nothing real is shown: no audio device, meeting, folder or account of this PC.
 """
-import os, shutil, sys
+import os, shutil, sys, types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
@@ -118,7 +118,7 @@ app.show_first_run(); shot(app.first_run, "31_first_run"); app.first_run.hide()
 from meetmerge.app import update_model as upd
 from meetmerge.updates.release import Asset, Release
 u, x = app.ctx.updates, Asset("x", "", 1, "")
-u.install_, u.release = object(), Release("0.4.0", "", "", x, x)
+u.install_, u.release = types.SimpleNamespace(previous=lambda _v: None), Release("0.4.0", "", "", x, x)
 w.resize(1240, 800); w.show_page("overview"); u._set(upd.AVAILABLE); shot(w, "40_update_available")
 app.show_settings("about"); u._set(upd.READY); shot(w, "41_update_restart")
 # What the app says when something was not recorded as expected.

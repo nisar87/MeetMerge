@@ -83,7 +83,8 @@ class TranscriptionSettings:  # [transcription]
     language: str = "auto"  # 'auto' or a Whisper language code such as 'en', 'ur', 'de' (TR-11)
     diarization: bool = True  # SP-4
     max_speakers: int = 0  # 0 = find the number automatically
-    vocabulary: list[str] = field(default_factory=list)  # TR-13 (later-S); passed as Whisper hotwords
+    remember_voices: bool = False  # SP-7. Off by default: a voice is personal data
+    vocabulary: list[str] = field(default_factory=list)  # TR-13; passed as Whisper hotwords
     auto_transcribe: bool = True  # queue a job when a recording stops
     defer_local_while_recording: bool = True  # do not START a local job while recording (Q-1)
     upload_notice_accepted: bool = False  # D-1: set when the user accepts the 'audio leaves this PC' notice

@@ -27,7 +27,7 @@ from meetmerge.contracts.recorder import (
     StreamFile,
 )
 from meetmerge.contracts.settings import SECRET_MCP_HTTP_TOKEN, Settings
-from meetmerge.contracts.storage import MeetingFilter, NewJob, NotFound, StorageError, StorageStats
+from meetmerge.contracts.storage import BinnedMeeting, MeetingFilter, NewJob, NotFound, StorageError, StorageStats
 from meetmerge.contracts.types import (
     ACTIVE_JOB_STATES,
     AudioState,
@@ -66,6 +66,7 @@ class MemoryRepository:
         self._lock = threading.RLock()
         self._ids = itertools.count(1)
         self.meetings: dict[int, dict] = {}
+        self.binned: dict[int, str] = {}
         self.transcripts: dict[int, dict] = {}  # meeting_id -> {'info', 'speakers', 'segments'}
         self.summaries: dict[int, SummaryRow] = {}
         self.templates: dict[str, TemplateRow] = {}
@@ -104,6 +105,8 @@ class MemoryRepository:
 
     def _m(self, meeting_id: int) -> dict:
         try:
+            if meeting_id in self.binned:
+                raise KeyError
             return self.meetings[meeting_id]
         except KeyError:
             raise NotFound(f"meeting {meeting_id}") from None
@@ -157,7 +160,7 @@ class MemoryRepository:
 
     def list_meetings(self, flt: MeetingFilter = MeetingFilter()):
         with self._lock:
-            rows = [self._row(m) for m in self.meetings.values()]
+            rows = [self._row(m) for m in self.meetings.values() if m["id"] not in self.binned]
             if flt.text:
                 ids = {h.meeting_id for h in self.search(flt.text, include_private=flt.include_private, limit=10_000)}
                 rows = [r for r in rows if r.id in ids]
@@ -203,13 +206,32 @@ class MemoryRepository:
                                                       reason=ReasonCode.PRIVATE_LOCAL, next_attempt_at=None)
             return self._row(m)
 
+    def bin_meeting(self, meeting_id) -> None:
+        with self._lock:
+            self._m(meeting_id)
+            self._write()
+            self.binned[meeting_id] = utc_now_iso()
+
+    def restore_meeting(self, meeting_id) -> None:
+        with self._lock:
+            self._write()
+            self.binned.pop(meeting_id, None)
+
+    def list_bin(self):
+        with self._lock:
+            return [BinnedMeeting(self._row(self.meetings[i]), when) for i, when in reversed(self.binned.items())]
+
+    def purge_bin(self, days: int = 30) -> int:
+        return 0
+
     def delete_meeting(self, meeting_id) -> None:
         with self._lock:
-            m = self._m(meeting_id)
+            m = self.meetings.get(meeting_id) or self._m(meeting_id)
             if m["rec_state"] == "recording":
                 raise StorageError("meeting is being recorded")
             self._write()
             del self.meetings[meeting_id]
+            self.binned.pop(meeting_id, None)
             self.transcripts.pop(meeting_id, None)
             for sid in [s.id for s in self.summaries.values() if s.meeting_id == meeting_id]:
                 del self.summaries[sid]
@@ -298,6 +320,22 @@ class MemoryRepository:
                     tr["segments"] = [replace(s, speaker_name=new_name) if s.speaker_id == sp.id else s for s in tr["segments"]]
                     return new
             raise NotFound(f"speaker {speaker}")
+
+    def set_lines_speaker(self, meeting_id, segment_ids, speaker_id) -> Speaker:
+        tr = self.transcripts[meeting_id]
+        self._write()
+        if speaker_id is None:
+            n = 1 + max(int(s.key[1:]) for s in tr["speakers"] if s.key[1:].isdigit())
+            tr["speakers"].append(Speaker(next(self._ids), f"S{n}", f"Speaker {n}"))
+            speaker_id = tr["speakers"][-1].id
+        sp = next(s for s in tr["speakers"] if s.id == speaker_id)
+        tr["segments"] = [replace(s, speaker_id=sp.id, speaker_key=sp.key, speaker_name=sp.name) if s.id in segment_ids else s for s in tr["segments"]]
+        return sp
+
+    def merge_speakers(self, meeting_id, speaker_id, into_id) -> None:
+        tr = self.transcripts[meeting_id]
+        self.set_lines_speaker(meeting_id, [s.id for s in tr["segments"] if s.speaker_id == speaker_id], into_id)
+        tr["speakers"] = [s for s in tr["speakers"] if s.id != speaker_id]
 
     # ---- summaries and templates
     def add_summary(self, meeting_id, content_md, *, author, source, template_slug=None) -> SummaryRow:

@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..contracts.settings import ENGINE_LOCAL, ENGINE_REMOTE, Settings
+from ..contracts.storage import BIN_DAYS
 from ..contracts.types import MeetingRow
 from . import fmt, icons
 from .languages import LANGUAGES
@@ -172,7 +173,7 @@ def delete_meeting_text(rows: Sequence[MeetingRow], has_job: bool) -> tuple[str,
         lines = [f'"{r.title}"' for r in rows[:5]]
         if len(rows) > 5:
             lines.append(f"and {len(rows) - 5} more")
-    body = "\n".join(lines) + "\n\n" + t("DEL_BODY")
+    body = "\n".join(lines) + "\n\n" + t("DEL_BODY", days=BIN_DAYS)
     if has_job:
         body += "\n" + t("DEL_JOB_LINE")
     return title, body, btn
@@ -181,6 +182,11 @@ def delete_meeting_text(rows: Sequence[MeetingRow], has_job: bool) -> tuple[str,
 def confirm_delete_meetings(parent: QWidget | None, rows: Sequence[MeetingRow], has_job: bool = False) -> bool:
     title, body, btn = delete_meeting_text(rows, has_job)
     return ask(parent, title, body, btn, t("BTN_CANCEL"), danger=True)
+
+
+def confirm_delete_forever(parent: QWidget | None, rows: Sequence[MeetingRow]) -> bool:
+    title, body, btn = delete_meeting_text(rows, False)
+    return ask(parent, title, body.replace(t("DEL_BODY", days=BIN_DAYS), t("BIN_FOREVER_BODY")), t("BIN_BTN_FOREVER"), t("BTN_CANCEL"), danger=True)
 
 
 def confirm_delete_audio(parent: QWidget | None, row: MeetingRow) -> bool:
@@ -259,6 +265,7 @@ class RedoDialog(BaseDialog):
             lab.setBuddy(widget)
             form.addRow(lab, widget)
         self.content.addLayout(form)
+        self.content.addWidget(label(t("REDO_LANG_HINT"), "hint", wrap=True))
         if row.is_private:
             self.content.addWidget(label(t("REDO_PRIVATE_HINT"), "hint", wrap=True))
         note = QHBoxLayout()
@@ -329,7 +336,7 @@ class RenameSpeakerDialog(BaseDialog):
         return self.edit.text().strip()
 
     def try_accept(self) -> bool:
-        problem = t("SPK_NAME_EMPTY") if not self.name else t("SPK_NAME_USED") if self.name.lower() in self._others else ""
+        problem = t("SPK_NAME_EMPTY") if not self.name else ""  # the name of another speaker: the page asks whether they are one person
         self.error.setText(problem)
         self.error.setVisible(bool(problem))
         set_invalid(self.edit, bool(problem))

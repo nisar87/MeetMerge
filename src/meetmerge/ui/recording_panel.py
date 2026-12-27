@@ -62,6 +62,8 @@ def panel_banners(model: RecorderModel, ctx: UiContext) -> list[tuple[str, str, 
     if model.is_recording:
         if model.disk_low_bytes is not None:
             out.append(("disk_low", "warn", t("DISK_REC_LOW", free=fmt.size(model.disk_low_bytes)), "", False))
+        if model.trouble:
+            out.append(("trouble", "warn", t("REC_WARN_TROUBLE"), "", False))
         if model.device_notice is not None:
             stream, name = model.device_notice
             out.append(("device", "info", t("REC_INFO_DEVICE_CHANGED", stream=stream_word(stream), device=name), "", False))

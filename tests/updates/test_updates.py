@@ -177,6 +177,17 @@ def test_clean_up_never_breaks_a_running_version(server, copy):
     assert copy.clean_up() == ["0.2.0"]
 
 
+def test_previous_is_the_newest_older_complete_version(server, copy):
+    assert copy.previous("0.2.0") is None
+    for v in ("0.2.0", "0.9.0", "0.10.0"):
+        update(server, copy, v)
+    (copy.versions / "0.9.5").mkdir()  # not complete
+    assert copy.previous("0.10.0") == "0.9.0" and copy.previous("0.2.0") is None
+    copy.switch_to("0.9.0")
+    assert copy.current_dir().name == "0.9.0"
+    assert copy.clean_up() == ["0.9.5", "0.2.0"] and copy.is_ready("0.10.0")  # the newer one stays, to update again quickly
+
+
 def test_source_copy_is_not_an_install(tmp_path):
     assert inst.find_install(str(tmp_path)) is None
     exe = tmp_path / "Scripts" / "x.exe"

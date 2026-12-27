@@ -23,7 +23,7 @@ from typing import Any, Iterator, Sequence
 from ..contracts.paths import AppPaths
 from ..contracts.recorder import RecordingResult
 from ..contracts.settings import ENGINE_LOCAL
-from ..contracts.storage import MeetingFilter, NewJob, NotFound, StorageError, StorageStats
+from ..contracts.storage import BIN_DAYS, MEETING_LANGUAGE_KEY, BinnedMeeting, MeetingFilter, NewJob, NotFound, StorageError, StorageStats
 from ..contracts.types import (
     ACTIVE_JOB_STATES,
     SPEAKER_ME,
@@ -58,6 +58,11 @@ _AUDIO_FILE_STEMS = ("system", "mic")
 _AUDIO_SUFFIXES = (".wav", ".flac", ".flac.part")
 BUILTIN_SLUGS = frozenset({"default"})  # ARCHITECTURE 10.7: one built-in template, slug 'default'
 _PRISTINE_PREFIX = "template_builtin:"
+# The recycle bin (ST-9): app_state 'deleted:<uid>' = when. Not a column, so the version before this one can still open
+# the database. By uid, because SQLite gives the id of a removed meeting to a new one.
+BIN_PREFIX = "deleted:"
+VOICE_HINTS_PREFIX = "voice_hints:"  # app_state: the names suggested for a meeting (app/voices.py)
+_IN_BIN = f"(SELECT substr(key, {len(BIN_PREFIX) + 1}) FROM app_state WHERE key GLOB '{BIN_PREFIX}*')"
 
 # One row per meeting with everything the list needs. Never reads `segments` (Q-4).
 _MEETING_SELECT = f"""
@@ -225,7 +230,7 @@ class SqliteRepository:
         return int(self._read("PRAGMA data_version")[0][0]) + self._own_writes
 
     def stats(self) -> StorageStats:
-        row = self._read("SELECT count(*) AS n, coalesce(sum(audio_bytes), 0) AS b FROM meetings")[0]
+        row = self._read(f"SELECT count(*) FILTER (WHERE uid NOT IN {_IN_BIN}) AS n, coalesce(sum(audio_bytes), 0) AS b FROM meetings")[0]
         db_bytes = 0
         for suffix in ("", "-wal", "-shm"):
             p = Path(str(self._db_file) + suffix)
@@ -303,7 +308,7 @@ class SqliteRepository:
         ]
 
     def _meeting_row(self, meeting_id: int) -> MeetingRow:
-        rows = self._read(_MEETING_SELECT + " WHERE m.id = ?", (meeting_id,))
+        rows = self._read(_MEETING_SELECT + f" WHERE m.id = ? AND m.uid NOT IN {_IN_BIN}", (meeting_id,))
         if not rows:
             raise NotFound(f"meeting {meeting_id}")
         return self._meeting_rows(rows)[0]
@@ -390,7 +395,7 @@ class SqliteRepository:
 
     @staticmethod
     def _filter_sql(flt: MeetingFilter) -> tuple[str, list[Any]]:
-        where: list[str] = []
+        where: list[str] = [f"uid NOT IN {_IN_BIN}"]
         params: list[Any] = []
         if flt.text.strip():
             q = fts_query(flt.text)
@@ -415,7 +420,7 @@ class SqliteRepository:
             params.append(d + "T23:59:59Z" if len(d) <= 10 else d)
         if not flt.include_private:
             where.append("is_private = 0")
-        return (" WHERE " + " AND ".join(where)) if where else "", params
+        return " WHERE " + " AND ".join(where), params
 
     def list_meetings(self, flt: MeetingFilter = MeetingFilter()) -> list[MeetingRow]:
         where, params = self._filter_sql(flt)
@@ -439,9 +444,10 @@ class SqliteRepository:
             (meeting_id,),
         )[0]
         try:
-            echo_lines = int((json.loads(extra["stats"]) if extra["stats"] else {}).get("echo_lines") or 0)
+            stats = json.loads(extra["stats"]) if extra["stats"] else {}
+            echo_lines, unseparated = int(stats.get("echo_lines") or 0), bool(stats.get("diarization_error")) and any(s.key == SPEAKER_OTHERS for s in self.list_speakers(meeting_id))
         except (ValueError, TypeError, AttributeError):
-            echo_lines = 0
+            echo_lines, unseparated = 0, False
         events = []
         for e in self._read("SELECT t_ms, kind, stream, detail FROM meeting_events WHERE meeting_id = ? ORDER BY t_ms, id", (meeting_id,)):
             try:
@@ -460,6 +466,7 @@ class SqliteRepository:
             language=extra["language"],
             events=tuple(events),
             echo_lines=echo_lines,
+            unseparated=unseparated,
         )
 
     def update_meeting(
@@ -518,6 +525,45 @@ class SqliteRepository:
             for folder in (self._paths.job_dir(jid), self._paths.jobs_dir / f"job_{jid}.ctl"):
                 shutil.rmtree(folder, ignore_errors=True)
 
+    def bin_meeting(self, meeting_id: int) -> None:
+        now = utc_now_iso()
+        with self._write() as c:
+            m = self._require_meeting(c, meeting_id)
+            if m["rec_state"] == "recording":
+                raise StorageError("This meeting is being recorded. Stop the recording first.")
+            c.execute("INSERT OR IGNORE INTO app_state (key, value) VALUES (?, ?)", (BIN_PREFIX + m["uid"], now))
+            c.execute(
+                "UPDATE jobs SET state = 'cancelled', stage = NULL, progress = NULL, next_attempt_at = NULL, reason = ?, updated_at = ?"
+                f" WHERE meeting_id = ? AND state IN {_ACTIVE_SQL}",
+                (ReasonCode.CANCELLED.value, now, meeting_id),
+            )
+
+    def restore_meeting(self, meeting_id: int) -> None:
+        with self._write() as c:
+            m = self._require_meeting(c, meeting_id)
+            c.execute("DELETE FROM app_state WHERE key = ?", (BIN_PREFIX + m["uid"],))
+
+    def list_bin(self) -> list[BinnedMeeting]:
+        when = {r["key"][len(BIN_PREFIX):]: r["value"] for r in self._read("SELECT key, value FROM app_state WHERE key GLOB ?", (BIN_PREFIX + "*",))}
+        if not when:
+            return []
+        rows = self._meeting_rows(self._read(_MEETING_SELECT + f" WHERE m.uid IN {_IN_BIN}"))
+        found = [BinnedMeeting(r, when[r.uid]) for r in rows if r.uid in when]
+        return sorted(found, key=lambda b: (b.deleted_at, b.row.id), reverse=True)
+
+    def purge_bin(self, days: int = BIN_DAYS) -> int:
+        cutoff = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        removed = 0
+        for b in self.list_bin():
+            if b.deleted_at >= cutoff:
+                continue
+            try:
+                self.delete_meeting(b.row.id)
+                removed += 1
+            except StorageError as e:
+                log.warning("meeting %d stays in the recycle bin for now: %s", b.row.id, e)
+        return removed
+
     def delete_meeting(self, meeting_id: int) -> None:
         with self._write() as c:
             m = self._require_meeting(c, meeting_id)
@@ -530,6 +576,7 @@ class SqliteRepository:
             self._move_to_trash(self._paths.meeting_audio_dir(uid))
             # Children first, so the search-index triggers of segments and summaries run (cascade would also do it).
             c.execute("DELETE FROM meetings WHERE id = ?", (meeting_id,))
+            c.execute("DELETE FROM app_state WHERE key IN (?, ?, ?)", (BIN_PREFIX + uid, VOICE_HINTS_PREFIX + uid, MEETING_LANGUAGE_KEY.format(uid=uid)))
         self.empty_trash()
         self._remove_job_folders(job_ids)
 
@@ -585,14 +632,15 @@ class SqliteRepository:
             return []
         cutoff = (datetime.now(UTC) - timedelta(days=older_than_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
         rows = self._read(
-            _MEETING_SELECT + " WHERE m.rec_state = 'done' AND m.audio_state IN ('journal','final') AND m.started_at < ? ORDER BY m.started_at",
+            _MEETING_SELECT + " WHERE m.rec_state = 'done' AND m.audio_state IN ('journal','final') AND m.started_at < ?"
+            f" AND m.uid NOT IN {_IN_BIN} ORDER BY m.started_at",
             (cutoff,),
         )
         return self._meeting_rows(rows)
 
     def list_tags(self) -> list[str]:
         seen: dict[str, str] = {}
-        for r in self._read("SELECT tags FROM meetings WHERE tags <> ''"):
+        for r in self._read(f"SELECT tags FROM meetings WHERE tags <> '' AND uid NOT IN {_IN_BIN}"):
             for t in r["tags"].split():
                 seen.setdefault(t.lower(), t)
         return sorted(seen.values(), key=str.lower)
@@ -747,6 +795,38 @@ class SqliteRepository:
             c.execute("UPDATE meetings SET updated_at = ? WHERE id = ?", (utc_now_iso(), meeting_id))
             return Speaker(id=match["id"], key=match["key"], name=new_name)
 
+    def set_lines_speaker(self, meeting_id: int, segment_ids: Sequence[int], speaker_id: int | None) -> Speaker:
+        with self._write() as c:
+            self._require_meeting(c, meeting_id)
+            rows = c.execute(
+                "SELECT p.id, p.key, p.name, p.transcript_id FROM speakers p JOIN transcripts t ON t.id = p.transcript_id"
+                " WHERE t.meeting_id = ? AND t.is_current = 1 ORDER BY p.id", (meeting_id,)).fetchall()
+            match = next((r for r in rows if r["id"] == speaker_id), None)
+            if not rows or (match is None and speaker_id is not None):
+                raise NotFound(f"speaker {speaker_id} in meeting {meeting_id}")
+            if match is None:
+                n = 1 + max((int(r["key"][1:]) for r in rows if re.fullmatch(r"S\d+", r["key"])), default=0)
+                key, name = f"S{n}", default_speaker_name(f"S{n}", "")
+                new_id = c.execute("INSERT INTO speakers (transcript_id, key, name) VALUES (?, ?, ?)", (rows[0]["transcript_id"], key, name)).lastrowid
+                target = Speaker(id=int(new_id), key=key, name=name)
+            else:
+                target = Speaker(id=match["id"], key=match["key"], name=match["name"])
+            for segment_id in segment_ids:
+                c.execute("UPDATE segments SET speaker_id = ? WHERE id = ? AND transcript_id = ?", (target.id, segment_id, rows[0]["transcript_id"]))
+            c.execute("UPDATE meetings SET updated_at = ? WHERE id = ?", (utc_now_iso(), meeting_id))
+            return target
+
+    def merge_speakers(self, meeting_id: int, speaker_id: int, into_id: int) -> None:
+        with self._write() as c:
+            self._require_meeting(c, meeting_id)
+            known = {r["id"] for r in c.execute(
+                "SELECT p.id FROM speakers p JOIN transcripts t ON t.id = p.transcript_id WHERE t.meeting_id = ? AND t.is_current = 1", (meeting_id,))}
+            if speaker_id == into_id or not {speaker_id, into_id} <= known:
+                raise NotFound(f"speakers {speaker_id} and {into_id} in meeting {meeting_id}")
+            c.execute("UPDATE segments SET speaker_id = ? WHERE speaker_id = ?", (into_id, speaker_id))
+            c.execute("DELETE FROM speakers WHERE id = ?", (speaker_id,))
+            c.execute("UPDATE meetings SET updated_at = ? WHERE id = ?", (utc_now_iso(), meeting_id))
+
     # ------------------------------------------------------------------ summaries and templates
 
     @staticmethod
@@ -881,7 +961,7 @@ class SqliteRepository:
         q = fts_query(query)
         if not q or limit <= 0:
             return []
-        private = "" if include_private else " AND m.is_private = 0"
+        private = f" AND m.uid NOT IN {_IN_BIN}" + ("" if include_private else " AND m.is_private = 0")
         hits: list[tuple[float, int, SearchHit]] = []
         seg = self._read(
             "SELECT m.id AS mid, m.title, m.started_at, sg.id AS ref, sg.start_ms,"
@@ -944,7 +1024,9 @@ class SqliteRepository:
         return self._job_from_row(rows[0])
 
     def list_jobs(self, *, active_only: bool = True) -> list[JobInfo]:
-        where = f" WHERE state IN {_ACTIVE_SQL}" if active_only else ""
+        where = f" WHERE meeting_id NOT IN (SELECT id FROM meetings WHERE uid IN {_IN_BIN})"
+        if active_only:
+            where += f" AND state IN {_ACTIVE_SQL}"
         return [self._job_from_row(r) for r in self._read(f"SELECT * FROM jobs{where} ORDER BY id")]
 
     def update_job(

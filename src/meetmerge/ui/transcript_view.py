@@ -275,13 +275,15 @@ class _LineEditor(QPlainTextEdit):
 
     def focusOutEvent(self, event) -> None:
         super().focusOutEvent(event)
-        self.commit.emit()
+        if event.reason() != Qt.FocusReason.PopupFocusReason:  # its own right-click menu (Cut, Paste) is not leaving
+            self.commit.emit()
 
 
 class TranscriptView(QListView):
     play_requested = Signal(int)  # start_ms of the clicked line
     text_edited = Signal(int, str)  # segment id, new text
     rename_requested = Signal(object)  # SegmentRow whose speaker should be renamed
+    speaker_chosen = Signal(object, object)  # [segment ids], Speaker or None (somebody new)
     edit_started = Signal()
     scrolled_by_user = Signal()
 
@@ -304,6 +306,7 @@ class TranscriptView(QListView):
         self._editor: _LineEditor | None = None
         self._edit_row = -1
         self._auto_scroll = False
+        self._speakers: list = []
         self.verticalScrollBar().actionTriggered.connect(lambda _a: self.scrolled_by_user.emit())
         for seq, slot in ((QKeySequence(Qt.Key.Key_F2), self.edit_current), (QKeySequence.StandardKey.Copy, self.copy_selected),
                           (QKeySequence(Qt.Key.Key_Return), self.play_current), (QKeySequence(Qt.Key.Key_Enter), self.play_current)):
@@ -312,7 +315,15 @@ class TranscriptView(QListView):
     # ---- content
     def set_content(self, segments, speakers, events) -> None:
         self.cancel_edit()
+        same_lines = [s.id for s in segments] == [s.id for s in self.tmodel.segments()]
+        scroll, row = self.verticalScrollBar().value(), self.currentIndex().row()
+        self._speakers = list(speakers)
         self.tmodel.set_content(list(segments), list(speakers), list(events))
+        if same_lines and segments:  # a name or a line changed: the user stays where they are
+            if row >= 0:
+                self.setCurrentIndex(self.tmodel.index(row))
+            self.doItemsLayout()
+            self.verticalScrollBar().setValue(scroll)
 
     def editing_row(self) -> int:
         return self._edit_row
@@ -385,6 +396,13 @@ class TranscriptView(QListView):
     def _speaker_menu(self, seg: SegmentRow) -> QMenu:
         menu = QMenu(self)
         menu.addAction(icons.icon("user"), t("TRX_MENU_RENAME_SPK")).triggered.connect(lambda _c=False: self.rename_requested.emit(seg))
+        chosen = [s.id for s in (i.data(SEG_ROLE) for i in self.selectionModel().selectedIndexes()) if s is not None]
+        ids = chosen if seg.id in chosen else [seg.id]
+        by = menu.addMenu(t("TRX_MENU_SAID_BY") if len(ids) == 1 else t("TRX_MENU_SAID_BY_MANY", n=len(ids)))
+        for sp in self._speakers:
+            if sp.id != seg.speaker_id or len(ids) > 1:
+                by.addAction(sp.name).triggered.connect(lambda _c=False, s=sp: self.speaker_chosen.emit(ids, s))
+        by.addAction(t("TRX_MENU_SAID_BY_NEW")).triggered.connect(lambda _c=False: self.speaker_chosen.emit(ids, None))
         return menu
 
     def build_menu(self, seg: SegmentRow, row: int) -> QMenu:

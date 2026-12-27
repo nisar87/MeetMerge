@@ -11,6 +11,15 @@ def _one_line(text: str) -> str:
     return " ".join(str(text).split())
 
 
+# What happened during the recording, for a reader who does not know the app. Other events are for the app only.
+_EVENTS = {
+    "paused": "Recording paused", "resumed": "Recording resumed", "device_changed": "The audio device changed",
+    "stream_lost": "No device for a while; this part is silent", "slept": "The PC was asleep; this part was not recorded",
+    "silent_stream": "No sound was heard", "disk_stop": "Recording stopped: the disk was full",
+}
+_STREAMS = {"system": "meeting sound", "mic": "microphone"}
+
+
 def render_markdown(data: ExportData) -> str:
     row = data.detail.row
     out: list[str] = [f"# {_one_line(row.title) or 'Meeting'}", ""]
@@ -54,13 +63,12 @@ def render_markdown(data: ExportData) -> str:
             out.append(format_line(seg) + "  ")
         out.append("")
 
-    events = data.detail.events
+    events = [ev for ev in data.detail.events if ev.kind in _EVENTS]
     if events:
         out += ["## Recording events", ""]
         for ev in events:
-            stream = f" ({ev.stream})" if ev.stream else ""
-            extra = ", ".join(f"{k}: {_one_line(v)}" for k, v in sorted(ev.detail.items()))
-            out.append(f"- [{format_time(ev.t_ms)}] {ev.kind}{stream}" + (f": {extra}" if extra else ""))
+            stream = f" ({_STREAMS[ev.stream]})" if ev.stream else ""
+            out.append(f"- [{format_time(ev.t_ms)}] {_EVENTS[ev.kind]}{stream}")
         out.append("")
 
     return "\n".join(out).rstrip("\n") + "\n"

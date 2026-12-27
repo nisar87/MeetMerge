@@ -148,6 +148,7 @@ Rules that make this safe:
 | `storage/backup.py` | `daily_copy` (database only, `<home>/backups`, 14 days) and `run_backup` (everything, chosen folder) for ST-8. Section 6.5. |
 | `storage/datafolder.py` | `move_home(old, new, on_progress)` and `start_empty(new)` for D-10. The database is copied last. The assistants' stdio server reads the pointer file before every use (`ConnectorState._follow_home`) and goes on in the new folder without a restart; the first change an assistant asks for after that is refused once, because meeting ids may be different. |
 | `transcription/__init__.py` | Exports `create_job_queue`. |
+| `transcription/voices.py` | `read_voices(audio, spans, ...)`: voice profiles of speakers, measured in a process of its own, always on this PC (SP-7). |
 | `transcription/queue.py` | `JobQueue` (implements `JobQueueControl`): scheduler thread, state machine, worker processes, retries, fallback. |
 | `transcription/worker.py` | Worker process entry point: loads the request, runs the engine, reports progress, writes the result. |
 | `transcription/registry.py` | `get_engine(engine_id, settings, paths)`, `engine_ids()`. Adding an engine = one line here plus one module (TR-2). |
@@ -183,6 +184,7 @@ Rules that make this safe:
 |---|---|
 | `app/main.py` | Entry point `meetmerge`: single-instance check, logging, builds everything, starts Qt. |
 | `app/services.py` | `AppServices` (no Qt): start/stop/pause a meeting, recovery at start-up, finalize, auto-enqueue, retention sweep, data-folder change. Section 6.5. |
+| `app/voices.py` | `Voices` (SP-7): saves the voice of a speaker the user named, compares unnamed speakers with the saved voices. Section 6.5. |
 | `app/bridge.py` | Qt objects that turn recorder events, job events and database changes into Qt signals (queued to the UI thread). |
 | `app/autostart.py` | "Start with Windows": HKCU Run entry (UI-7). |
 | `ui/tray.py` | Tray icon and menu (3.1 of the UI spec). |
@@ -466,6 +468,14 @@ class AppServices:
 
 **Backup (ST-8).** `backup_if_due()` runs after start-up and every hour; `backup_now()` is the button. One background thread, never during a recording; a recording that starts, or closing the app, stops it at the next megabyte, and the next run continues. The database is copied first, through SQLite's backup API, checked, and only then put in place of the old copy, so a damaged database never replaces a good one. Audio files are compared by size and time and copied only when they differ. `app_state.backup_id` names the set of meetings: a backup folder with another id is never written to (new installation, empty data folder). The result of the last run is in `app_state.backup_state`.
 
+**Recycle bin (ST-9).** `bin_meeting()` writes `app_state['deleted:<uid>']` = the time, and cancels the meeting's jobs. Rows and audio stay where they are; every read of the repository except `list_bin`, `get_meeting_by_uid`, `unfinished_recordings` (crash recovery) and `meetings_for_retention` leaves these meetings out. `purge_bin()` removes them for good after 30 days, at start-up and every hour. It is not a column, so the database version stays 1 and the previous app version can still open it.
+
+**When saving fails.** A result the database does not take, or a conversion to FLAC that fails, is told once (`MeetingFinalized(ok=False)`), kept, and tried again by `retry_saving()` (a timer, 4 minutes, then twice as long up to 6 hours) and at the next start. The app can record meanwhile. The recorder ends a recording with reason `error` when nothing could be written for 5 seconds. A job whose end cannot be stored stays with the queue and is tried again at the next tick. A result whose speaker separation failed never replaces a transcript that has speakers.
+
+**One meeting in another language.** `app_state['language:<uid>']` holds the language chosen in `Transcribe again`; the queue prefers it to `transcription.language`.
+
+**Remembered voices (SP-7).** Only when `transcription.remember_voices` is on. When the user names a speaker in the app (not through an assistant), one background thread measures that speaker's clear speech and saves the profile in `app_state['voices']` (at most 5 recordings per person; the new name replaces an older one for the same speaker). After a transcript is saved, or when a meeting is opened, unnamed speakers are compared with the saved voices. A name is suggested only above `MATCH`, and only when it is `AHEAD` of the second best; the suggestion goes in `app_state['voice_hints:<uid>']`, tied to the transcript id. The voice of an unnamed speaker is never stored. Nothing is renamed before the user says yes, and the connector does not read either key. No schema change, so an older version still opens the database.
+
 ### 6.6 Connector (`contracts/connector.py`)
 
 `ConnectorService`: `export_meeting`, `render_export`, `build_copy_for_ai`, `setup_guides`, `http_server`, `ensure_http_token`, `new_http_token`, `test_stdio`, `test_http`, `install_builtin_templates`. MCP details in section 10.
@@ -510,7 +520,8 @@ File: `<data folder>/settings.toml`. Every key, type and default (generated from
 | `transcription.language` | str | `"auto"` | 'auto' or a Whisper language code such as 'en', 'ur', 'de' (TR-11) |
 | `transcription.diarization` | bool | `true` | SP-4 |
 | `transcription.max_speakers` | int | `0` | 0 = find the number automatically |
-| `transcription.vocabulary` | list[str] | `[]` | TR-13 (later-S); passed as Whisper hotwords |
+| `transcription.remember_voices` | bool | `false` | SP-7: save the voices of named speakers and suggest names. Off by default, a voice is personal data |
+| `transcription.vocabulary` | list[str] | `[]` | TR-13; passed as Whisper hotwords |
 | `transcription.auto_transcribe` | bool | `true` | queue a job when a recording stops |
 | `transcription.defer_local_while_recording` | bool | `true` | do not START a local job while recording (Q-1) |
 | `transcription.upload_notice_accepted` | bool | `false` | D-1: set when the user accepts the 'audio leaves this PC' notice |
@@ -546,7 +557,7 @@ File: `<data folder>/settings.toml`. Every key, type and default (generated from
 | `diarization.threads` | int | `0` | 0 = same rule as engine.local.cpu_threads |
 | `mcp.allow_private` | bool | `false` | AI-8 |
 | `mcp.allow_writes` | bool | `true` | save_summary, rename_speaker, update_meeting |
-| `mcp.transcript_page_chars` | int | `60000` | get_transcript returns at most this much text per call |
+| `mcp.transcript_page_chars` | int | `60000` | get_transcript returns at most this much text per call; letters of other alphabets count three times |
 | `mcp.http.enabled` | bool | `false` |  |
 | `mcp.http.port` | int | `8765` | 1024..65535 |
 | `mcp.http.allow_remote` | bool | `false` | False: bind 127.0.0.1 and check the Host header. True: bind 0.0.0.0, no Host check |
@@ -1055,6 +1066,7 @@ One built-in template, slug `default` (SUM-1, SUM-3). Sections: Overview; Questi
 | SP-2 | Job script diarization, sherpa-onnx | B |
 | SP-3 | `Repository.rename_speaker`; MCP `rename_speaker`; UI dialog | B, C, D |
 | SP-4 | `transcription.diarization = false` gives `others` | B |
+| SP-7 | `app/voices.py`, `transcription/voices.py`; question on the meeting page; `ui/saved_voices.py` | B, D |
 | ST-1 | `contracts/paths.py`; everything under the data folder (exceptions: section 14, point 1) | B |
 | ST-2 | `meetings` table and related tables | B |
 | ST-3 | FTS5 tables; `Repository.search` | B |
@@ -1135,7 +1147,7 @@ All tests run with `uv run pytest`, with no GPU, no network and no audio device 
 4. **TR-3 device "GPU" on the target PC.** Today the GPU cannot be used at all: the installed NVIDIA driver (496.76) is too old for the CUDA 12 runtime that ctranslate2 4.9.5 needs, and the CUDA and cuDNN libraries are not installed. Even with them, 2 GB fits only `small` (and maybe `medium` int8). The setting exists and `auto` falls back to the CPU; "Test this PC" reports the reason.
 5. **CFG-3 "works after install with no configuration".** True, but the first transcription needs the internet once to download the `small` model (480 MB) and the speaker models (36 MB). Without internet the job waits with reason `local_download`.
 6. **Q-5 and the owner's wish for accuracy.** `small` on the CPU is the only local model with bearable speed here (about 20 minutes for one hour of speech in one stream). `large-v3` on this CPU would take roughly 2 to 3 hours per hour of speech (estimated, not measured). Good accuracy therefore means the remote engine. The default engine stays local because of CFG-3.
-7. **SP-2 quality.** Speaker separation was only tested on two clean synthetic voices. On real meetings with overlapping speech it will make mistakes; SP-3 and (later) SP-5 are the remedy.
+7. **SP-2 quality.** Speaker separation was only tested on two clean synthetic voices. On real meetings with overlapping speech it will make mistakes; SP-3 and SP-5 are the remedy.
 
 ---
 
@@ -1232,6 +1244,7 @@ A release on GitHub has three files: the app's wheel, `requirements.txt` (every 
 4. Only then `current` moves to the new version. A failure before that deletes the new folder and changes nothing in use.
 5. "Restart to update" starts `current\Scripts\meetmerge-gui.exe`. It does nothing while a meeting is being recorded.
 6. At the next start, old versions are removed, except the newest older one and any that a program (such as a connected assistant) still uses.
+7. **Going back.** `Go back to version X` in Settings, About, and in the message shown when the app cannot start, moves `current` to that kept older version (`switch_back`). It is refused when that version cannot open the database version in use. If that version does not know the recycle bin, the meetings in it are restored first, because it would show them as normal meetings.
 
 Shortcuts, "Start with Windows" and the assistants' settings use paths through `current` (`updates.stable_path`), so an update never changes them. A copy that runs from the source code shows new versions but does not install them.
 

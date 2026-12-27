@@ -31,6 +31,7 @@ class UiContext(QObject):
     quit_requested = Signal()
     restart_requested = Signal()  # after the data folder changed or an update was installed
     meeting_stored = Signal(object)  # MeetingStored (UI thread)
+    meeting_not_saved = Signal(object)  # MeetingFinalized with ok=False (UI thread)
     backup_changed = Signal(object)  # BackupChanged (UI thread)
     _app_event = Signal(object)
 
@@ -83,14 +84,22 @@ class UiContext(QObject):
     def _on_app_event(self, event: object) -> None:
         if isinstance(event, MeetingStored):
             self.meeting_stored.emit(event)
+        if isinstance(event, MeetingFinalized) and not event.ok:
+            self.meeting_not_saved.emit(event)
         if isinstance(event, BackupChanged):
             self.backup_changed.emit(event)
         if isinstance(event, (MeetingStored, MeetingFinalized)):
             self.db.notify()
 
     def _on_job(self, change) -> None:
+        if change.transcript_saved:
+            self.look_for_voices(change.job.meeting_id)
         if change.transcript_saved or change.fell_back:
             self.db.notify()
+
+    def look_for_voices(self, meeting_id: int) -> None:
+        """SP-7, off by default. The answer comes later, as a change of the database."""
+        bridge.run_async(lambda: self.services.voices.look(meeting_id), None, lambda e: log.info("voices: %r", e))
 
     def restart_to_update(self) -> None:
         """Never in the middle of a meeting. A running transcription goes on after the restart."""
@@ -98,6 +107,12 @@ class UiContext(QObject):
             self.message.emit(t("UPD_STOP_FIRST"))
         else:
             self.restart_requested.emit()
+
+    def go_back(self) -> None:
+        if self.recorder.is_active:
+            self.message.emit(t("UPD_STOP_FIRST"))
+        else:
+            self.updates.go_back(self.repo)
 
     def close(self) -> None:
         self._unsub()

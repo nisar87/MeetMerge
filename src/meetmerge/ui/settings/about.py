@@ -1,7 +1,7 @@
 """Settings, About: version, the privacy statement, log files, licences. OWNER: D."""
 from __future__ import annotations
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit
 
@@ -36,6 +36,9 @@ class AboutPage(SettingsPage):
         self.check_box = switch(t("UPD_AUTO"))
         self.bind_check("general.check_updates", self.check_box)
         self.form.addLayout(hinted_check(self.check_box, t("UPD_AUTO_HINT")))
+        self.back_button = button("")
+        self.back_button.clicked.connect(self._go_back)
+        self.form.addWidget(self.back_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.form.addSpacing(12)
         self.form.addWidget(label(t("ABOUT_PRIVACY"), wrap=True))
         self.form.addSpacing(12)
@@ -76,6 +79,14 @@ class AboutPage(SettingsPage):
         self.news_button.setVisible(m.release is not None)
         self.update_label.setText(text)
         self.update_label.setVisible(bool(text))
+        previous = m.previous()
+        self.back_button.setVisible(previous is not None)
+        self.back_button.setText(t("UPD_BTN_BACK", version=previous or ""))
+
+    def _go_back(self) -> None:
+        version = self.ctx.updates.previous()
+        if version and dialogs.ask_text("UPD_BACK_CONFIRM", self.window(), t("UPD_BTN_BACK", version=version), version=version):
+            self.ctx.go_back()
 
     def _update_clicked(self) -> None:
         m = self.ctx.updates

@@ -31,7 +31,7 @@ from ..contracts.engines import JOB_OUT_DIR, JOB_RESULT_NAME, TranscriptionEngin
 from ..contracts.jobs import JobChanged, JobListener
 from ..contracts.paths import ENV_HOME, FINAL_SUFFIX, MANIFEST_NAME, AppPaths
 from ..contracts.settings import ENGINE_LOCAL, Settings, SettingsStore
-from ..contracts.storage import NewJob, NotFound, Repository, StorageError
+from ..contracts.storage import MEETING_LANGUAGE_KEY, NewJob, NotFound, Repository, StorageError
 from ..contracts.types import (
     ACTIVE_JOB_STATES,
     NON_RETRYABLE_REASONS,
@@ -309,6 +309,7 @@ class _Running:
     cancelling: bool = False
     kill_at: float | None = None
     then_local: bool = False  # stopped because the meeting became private: run it on this PC next
+    save_failed: bool = False  # the end could not be stored yet; told once in the log
     last_db_write: float = 0.0
     last_emit: float = 0.0
     started_wall: float = field(default_factory=time.time)
@@ -671,15 +672,20 @@ class JobQueue:
                 if problem:
                     log.error("job %s is stuck in stage %s: %s; the worker is ended", job_id, rj.job.stage, problem)
                     rj.handle.terminate()
-                    del self._running[job_id]
                     self._fail(rj.job, ReasonCode.LOCAL_STUCK, f"{problem} (stage {rj.job.stage})", settings)
+                    del self._running[job_id]
                 continue
             lines += rj.handle.read_progress()
-            del self._running[job_id]
             try:
                 self._finish(rj, code, settings)
             except NotFound:
                 self._cleanup_folders(job_id)
+            except StorageError as e:  # a full disk or a busy database: the result is still in the job folder
+                if not rj.save_failed:
+                    log.error("the end of job %s could not be stored, trying again: %s", job_id, e)
+                rj.save_failed = True
+                continue
+            del self._running[job_id]
 
     def _is_private(self, meeting_id: int) -> bool:
         try:
@@ -772,6 +778,11 @@ class JobQueue:
         self._fail(job, reason, detail, settings)
 
     def _save(self, job: JobInfo, result: TranscriptResult, settings: Settings) -> None:
+        if result.stats.get("diarization_error") and not result.diarized and self._has_separated_transcript(job.meeting_id):
+            # Never replace a transcript with speakers and names by one without.
+            self._fail(job, ReasonCode.REMOTE_ERROR if self._is_remote(job.engine, settings) else ReasonCode.LOCAL_ERROR,
+                       f"the voices could not be separated, so the transcript from before was kept: {result.stats['diarization_error']}", settings)
+            return
         self._emit(self._repo.update_job(job.id, stage=JobStage.SAVING))
         try:
             self._repo.save_transcript(job.meeting_id, job.id, result, settings.general.user_name)
@@ -785,6 +796,10 @@ class JobQueue:
         self._cleanup_folders(job.id)
         log.info("job %s done: %d segments from engine %s", job.id, len(result.segments), result.engine)
         self._emit(job, transcript_saved=True)
+
+    def _has_separated_transcript(self, meeting_id: int) -> bool:
+        info = self._repo.get_transcript_info(meeting_id)
+        return info is not None and info.diarized
 
     def _switch_to_local(self, job: JobInfo, settings: Settings) -> JobInfo:
         engine = self._engine(ENGINE_LOCAL, settings)
@@ -921,7 +936,7 @@ class JobQueue:
             request = TranscriptionRequest(
                 job_id=job.id, meeting_uid=meeting.uid, system_audio=system_file if use_system else None,
                 mic_audio=mic_file if use_mic else None, duration_ms=meeting.duration_ms, work_dir=self._paths.job_dir(job.id),
-                models_dir=self._paths.models_dir, model=model, language=t.language, diarize=bool(t.diarization),
+                models_dir=self._paths.models_dir, model=model, language=self._repo.get_state(MEETING_LANGUAGE_KEY.format(uid=meeting.uid)) or t.language, diarize=bool(t.diarization),
                 max_speakers=int(t.max_speakers), vocabulary=tuple(t.vocabulary),
             )
             ctl_dir = worker.control_dir(self._paths, job.id)

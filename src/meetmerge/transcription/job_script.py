@@ -537,12 +537,16 @@ def _download(url, dest, timeout=120):
     part = dest + ".part"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "meetmerge-job"})
+        done = 0
         with urllib.request.urlopen(req, timeout=timeout) as r, open(part, "wb") as f:
+            size = r.headers.get("Content-Length")
             while True:
                 block = r.read(1024 * 256)
                 if not block:
                     break
-                f.write(block)
+                done += f.write(block)
+        if size and done != int(size):  # a lost connection ends like a complete file
+            raise OSError("only %d of %s bytes arrived" % (done, size))
         os.replace(part, dest)
     except JobError:
         raise

@@ -716,8 +716,11 @@ Language                   [ Detect automatically ▾ ]
 
 ☑ Separate the voices of other people (Speaker 1, Speaker 2 …)
   When off, all other people are shown as "Others".
+☐ Remember voices and suggest names
+  When you name a speaker, the voice is saved on this PC. …
+[ Saved voices (3) ]
 
-Special words (later-S)    [ multi-line box, one word or name per line ]
+Special words              [ multi-line box, one word or name per line ]
 ```
 
 | Setting | Control | Default | Req |
@@ -1094,6 +1097,7 @@ Shown as a modal dialog at the earliest of these moments: the user chooses or ti
 - Default button and Esc: Cancel. The delete button is `rec` fill.
 - Deleting several selected meetings: title `Delete 3 meetings?`, body lists up to five titles then "and N more".
 - A meeting that is being recorded cannot be deleted (menu item disabled, tooltip `DEL_RECORDING_TIP`). Deleting a meeting with a running job cancels the job first; the text adds one line `DEL_JOB_LINE`.
+- **Recycle bin (ST-9).** Under the meeting list a link `Recycle bin (N)` shows only when something is in it. It opens a dialog with the deleted meetings, the days each one has left, and `Empty the bin`, `Delete for good` (both ask, and say it cannot be undone), `Restore`, `Close`.
 - `Delete audio only…` uses the same layout with `DEL_AUDIO_*` text.
 
 ### 3.13 Disk-space warnings  [v1: REC-10]
@@ -1147,7 +1151,9 @@ For a Private meeting the Engine combo shows only This PC, with hint `REDO_PRIVA
 └────────────────────────────────────────────────────────────────┘
 ```
 
-The field offers names already used in other meetings (`QCompleter`). Empty name: `SPK_NAME_EMPTY`. A name already used by another speaker in this meeting: `SPK_NAME_USED` (v1 refuses; merging is later-S).
+The field offers names already used in other meetings (`QCompleter`). Empty name: `SPK_NAME_EMPTY`. A name already used by another speaker in this meeting: the app asks whether both are the same person (`SPK_MERGE`) and then joins them (SP-5). The line menu and the menu on a speaker name also have `TRX_MENU_SAID_BY` with every speaker and `TRX_MENU_SAID_BY_NEW`; it applies to all selected lines.
+
+**Suggested name (SP-7, off by default).** An info banner on the meeting page for each speaker who sounds like a saved voice, at most two at a time: `VOICE_HINT` with `VOICE_YES` (renames the speaker) and `VOICE_NO` (never asked again for this speaker). `Saved voices (N)` in Settings opens a list with `Delete`, `Delete all` and `Close`; deleting asks first (`VOICE_DELETE_CONFIRM`).
 
 ### 3.16 Quit while recording
 
@@ -1304,6 +1310,8 @@ Rules for all text:
 | `REC_WARN_SPK_ONLY_LOST` | No speaker device is connected. Recording of your microphone continues. |
 | `TRAY_MSG_REC_STARTED` | Recording started. |
 | `TRAY_MSG_REC_SAVED` | Recording saved: {duration}. Transcription starts by itself. |
+| `REC_WARN_TROUBLE` | There was a problem while writing the recording. It goes on, but a part may be missing. Listen to the recording after the meeting. |
+| `TRAY_MSG_NOT_SAVED` | A recording could not be completely saved yet. The audio is kept, and the app tries again by itself. Check that the disk has free space. |
 | `TRAY_MSG_SILENT_SPK` | No sound from the meeting for {duration}. Check the Speaker device. |
 | `TRAY_MSG_SILENT_MIC` | No sound from your microphone for {duration}. Check the microphone. |
 | `TRAY_MSG_DEVICE_CHANGED` | The {stream} device changed to "{device}". Recording continues. |
@@ -1390,6 +1398,7 @@ Rules for all text:
 | `MTG_BANNER_RETRY` | {reason} The app will try again at {time} (try {n} of {max}). Your audio is safe. |
 | `MTG_BANNER_NEEDS_OK` | This meeting is waiting for your OK before its audio is sent to the remote GPU. |
 | `MTG_BANNER_REDOING` | A new transcript is being made. You see the old one until it is ready. |
+| `MTG_BANNER_UNSEPARATED` | The voices could not be separated, so all other people are shown as "Others". Choose More, Transcribe again to try once more. |
 | `MTG_BANNER_NO_AUDIO` | The audio of this meeting was deleted on {date}. The transcript and summaries are kept. |
 | `MTG_BTN_TRY_AGAIN` | Try again |
 | `MTG_BTN_TRY_NOW` | Try now |
@@ -1404,6 +1413,9 @@ Rules for all text:
 | `TRX_TIP_EDIT` | Correct this text (F2) |
 | `TRX_EDITED` | edited |
 | `TRX_MENU_RENAME_SPK` | Rename speaker… |
+| `TRX_MENU_SAID_BY` | This line was said by |
+| `TRX_MENU_SAID_BY_MANY` | These {n} lines were said by |
+| `TRX_MENU_SAID_BY_NEW` | Somebody else (new speaker) |
 | `TRX_MENU_COPY_LINE` | Copy line |
 | `TRX_SPK_ME` | Me |
 | `TRX_SPK_N` | Speaker {n} |
@@ -1573,6 +1585,23 @@ Rules for all text:
 | `TRX_LANG_HINT` | Choose a language if most meetings are in one language. |
 | `TRX_SEPARATE` | Separate the voices of other people (Speaker 1, Speaker 2 …) |
 | `TRX_SEPARATE_HINT` | When off, all other people are shown as "Others". |
+| `TRX_WORDS_LBL` | Special words |
+| `TRX_WORDS_HINT` | Names of people, products and other words that are often written wrong. One per line; up to about 50 work best. |
+| `TRX_VOICES` | Remember voices and suggest names |
+| `TRX_VOICES_HINT` | When you name a speaker, the voice is saved on this PC. In later meetings the app asks "Is this Sara?" and never fills in a name by itself. A voice is personal data: ask people before you save theirs. |
+| `TRX_VOICES_BTN` | Saved voices ({n}) |
+| `VOICE_TITLE` | Saved voices |
+| `VOICE_EMPTY` | No voices are saved. Turn the setting on, then rename a speaker in a meeting. |
+| `VOICE_LIST_HINT` | These voices are saved on this PC. Assistants such as Claude cannot see them. Names in your meetings stay when you delete a voice. |
+| `VOICE_BTN_DELETE` | Delete |
+| `VOICE_BTN_DELETE_ALL` | Delete all |
+| `VOICE_DELETE_TITLE` | Delete saved voices? |
+| `VOICE_DELETE_CONFIRM` | Delete the saved voice of {names}? The app can no longer suggest this name. Copies in a backup stay there until that backup is replaced or deleted. |
+| `VOICE_DELETE_CONFIRM_NO` | Cancel |
+| `VOICE_DELETE_CONFIRM_YES` | Delete voice |
+| `VOICE_HINT` | {speaker} sounds like {name}. Listen to a line to be sure. Is it {name}? |
+| `VOICE_YES` | Yes, {name} |
+| `VOICE_NO` | No |
 | `TRX_VOCAB_LBL` | Special words |
 | `TRX_VOCAB_HINT` | Names and product words, one per line. This helps the engine spell them right. |
 | `TRX_LOCAL_INTRO` | Transcribes on this computer. Free and private. Slower than a remote GPU. |
@@ -1802,11 +1831,11 @@ Rules for all text:
 | `RECOVER_FAIL_BODY` | The app closed during a recording on {date} at {time}, and the audio file is damaged. The file has been kept. Someone technical may be able to repair it. |
 | `DEL_TITLE` | Delete this meeting? |
 | `DEL_TITLE_MANY` | Delete {n} meetings? |
-| `DEL_BODY` | This deletes the audio, the transcript, the summaries and the notes. You cannot undo this. Copies in a backup stay there. |
+| `DEL_BODY` | It goes to the recycle bin with its audio, transcript, summaries and notes. You can bring it back for {days} days. After that it is deleted for good. Copies in a backup stay there. |
 | `DEL_JOB_LINE` | The transcription job for this meeting will be stopped. |
 | `DEL_BTN` | Delete meeting |
 | `DEL_BTN_MANY` | Delete {n} meetings |
-| `DEL_DONE` | Deleted "{title}". |
+| `DEL_DONE` | Moved "{title}" to the recycle bin. |
 | `DEL_ERR` | "{title}" could not be deleted because a file is in use. Close other programs that use the audio, then try again. |
 | `DEL_RECORDING_TIP` | Stop the recording first. |
 | `DEL_AUDIO_TITLE` | Delete the audio of this meeting? |
@@ -1826,15 +1855,19 @@ Rules for all text:
 | `REDO_MODEL` | Model |
 | `REDO_LANG` | Language |
 | `REDO_NOTE` | The transcript you have now stays until the new one is ready. Then it is replaced. Text you corrected by hand and speaker names you changed will be lost. |
+| `REDO_LANG_HINT` | The language is for this meeting only. For new meetings, choose it in Settings, Transcription. |
 | `REDO_PRIVATE_HINT` | This meeting is private, so it can only be transcribed on this PC. |
 | `REDO_NO_AUDIO` | Not possible: the audio of this meeting was deleted. |
 | `REDO_BTN` | Transcribe |
 | `SPK_TITLE` | Rename speaker |
+| `SPK_MERGE_TITLE` | The same person? |
+| `SPK_MERGE` | This meeting already has a speaker named {other}. If both are the same person, all {n} lines of "{name}" become lines of {other}. You cannot undo this. |
+| `SPK_MERGE_YES` | Same person, join them |
+| `SPK_MERGE_NO` | Cancel |
 | `SPK_LBL` | New name for "{name}" |
 | `SPK_HINT` | This changes all {n} lines of this speaker in this meeting. |
 | `SPK_BTN` | Rename |
 | `SPK_NAME_EMPTY` | Enter a name. |
-| `SPK_NAME_USED` | Another speaker in this meeting already has this name. Choose a different name. |
 | `QUIT_TITLE` | Stop recording and quit? |
 | `QUIT_BODY` | A recording is in progress ({time}). If you quit, the recording stops and is saved. |
 | `QUIT_BTN_KEEP` | Keep recording |
@@ -1930,11 +1963,13 @@ Set with `QWidget.setTabOrder`, left to right and top to bottom:
 | Built-in summary by API | AI-7 | Group 4 on AI assistants; button on the Summaries tab |
 | Subtitles and Word export | ST-7 | Two more items in the Export menu |
 | Backup | ST-8 | Built: block on Storage |
+| Recycle bin | ST-9 | Built: link under the meeting list |
+| Go back a version | - | Built: button in Settings, About, and in the message when the app cannot start |
 | Full keyboard access as a tested promise | UI-9 | The shortcuts in 6.1 cost little; build them with each screen, but full testing is later |
 
 ### Not planned in this design
 
-Auto-start when a meeting app opens (REC-15), remembering voices across meetings (SP-7), live transcript during the meeting, editing a summary inside the app, finding text inside one open transcript (use the library search), waveforms, multiple windows per meeting.
+Auto-start when a meeting app opens (REC-15), live transcript during the meeting, editing a summary inside the app, finding text inside one open transcript (use the library search), waveforms, multiple windows per meeting.
 
 ---
 

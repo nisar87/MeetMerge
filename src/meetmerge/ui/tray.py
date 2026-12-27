@@ -22,7 +22,7 @@ IDLE, REC, REC_WARN, PAUSED, WORKING, ERROR = "idle", "rec", "rec_warn", "paused
 def tray_state(model: RecorderModel, jobs_working: int, jobs_attention: int) -> str:
     """Which of the six icons to show. Recording always wins, then Paused, Error, Working, Idle."""
     if model.state == UI_RECORDING:
-        return REC_WARN if model.needs_look else REC
+        return REC_WARN if model.needs_look or model.call_devices else REC
     if model.state == UI_PAUSED:
         return PAUSED
     if model.has_error or jobs_attention > 0:
@@ -193,6 +193,7 @@ class TrayController(QObject):
         ctx.meeting_stored.connect(self._on_stored)
         ctx.jobs.job_changed.connect(self._on_job)
         ctx.backup_changed.connect(self._on_backup)
+        ctx.meeting_not_saved.connect(self._on_not_saved)
         ctx.db.changed.connect(self.refresh_jobs)
         self.refresh_jobs()
         if show:
@@ -321,6 +322,8 @@ class TrayController(QObject):
             self.notify(t("DISK_REC_STOPPED_TRAY"), warn=True, always=True)
         elif kind == "paused_long":
             self.notify(t("REC_WARN_PAUSED_LONG", duration=fmt.duration_words(int(payload))), warn=True)
+        elif kind == "trouble":
+            self.notify(t("REC_WARN_TROUBLE"), warn=True, always=True)
         elif kind == "problem":
             self.notify(t("REC_ERR_STOPPED" if self._model.error_while_recording else "REC_ERR_OTHER"), warn=True, always=True)
 
@@ -329,6 +332,9 @@ class TrayController(QObject):
             self.notify(t(STOPPED_BY_ITSELF[event.stop_reason]), event.meeting_id, warn=True, always=True)
         elif event.stop_reason != "disk_full":
             self.notify(t("TRAY_MSG_REC_SAVED", duration=fmt.duration_short(event.duration_ms)), event.meeting_id)
+
+    def _on_not_saved(self, event) -> None:
+        self.notify(t("TRAY_MSG_NOT_SAVED"), event.meeting_id or "main", warn=True, always=True)
 
     def _on_backup(self, event) -> None:
         if event.warn:

@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..app import bridge
-from ..contracts.types import SPEAKER_ME, AudioState, JobInfo, JobState, MeetingDetail, MeetingEvent, MeetingStatus, SegmentRow, StreamKind
+from ..contracts.types import AudioState, JobInfo, JobState, MeetingDetail, MeetingEvent, MeetingStatus, SegmentRow, StreamKind
 from . import dialogs, fmt, icons, status
 from .actions import EXPORT_FORMATS, MeetingActions
 from .context import UiContext
@@ -371,6 +371,7 @@ class MeetingPage(QWidget):
         self.transcript.play_requested.connect(self._play_from)
         self.transcript.text_edited.connect(self._on_text_edited)
         self.transcript.rename_requested.connect(self.rename_speaker)
+        self.transcript.speaker_chosen.connect(self._on_speaker_chosen)
         self.transcript.edit_started.connect(self.player.pause)
         self.transcript.scrolled_by_user.connect(self._on_user_scroll)
         self.summaries.citation_clicked.connect(self.on_citation)
@@ -425,7 +426,9 @@ class MeetingPage(QWidget):
             detail = repo.get_meeting(meeting_id)
             segments = repo.get_segments(meeting_id) if detail.row.has_transcript else []
             deleted_at = repo.get_state(AUDIO_DELETED_KEY.format(id=meeting_id)) if detail.row.audio_state == AudioState.DELETED else None
-            return detail, segments, repo.list_summaries(meeting_id), deleted_at
+            voices = self._ctx.services.voices
+            voices.look(meeting_id)
+            return detail, segments, repo.list_summaries(meeting_id), deleted_at, voices.hints(meeting_id)
 
         def failed(error: BaseException) -> None:
             if generation == self._generation and self.meeting_id == meeting_id:
@@ -434,12 +437,13 @@ class MeetingPage(QWidget):
 
         bridge.run_async(work, lambda r: self._loaded(generation, first, highlight, *r), failed)
 
-    def _loaded(self, generation: int, first: bool, highlight: str, detail: MeetingDetail, segments, summaries, deleted_at) -> None:
+    def _loaded(self, generation: int, first: bool, highlight: str, detail: MeetingDetail, segments, summaries, deleted_at, hints) -> None:
         if generation != self._generation or detail.row.id != self.meeting_id:
             return
         old = self.detail
         self.detail = detail
         self._deleted_at = deleted_at
+        self._voice_hints = hints
         row = detail.row
         self.stack.setCurrentIndex(1)
         if segments != self._segments or first or (old and old.speakers != detail.speakers):
@@ -550,6 +554,8 @@ class MeetingPage(QWidget):
                     out.append(("silent_mic", "warn", t("MTG_BANNER_SILENT_MIC"), [(t("REC_WARN_SILENT_BTN"), lambda: self._ctx.show_settings.emit("audio"))]))
                 else:
                     out.append(("no_mic", "info", t("MTG_BANNER_NO_MIC"), []))
+        if d.unseparated:
+            out.append(("unseparated", "warn", t("MTG_BANNER_UNSEPARATED"), []))
         if d.echo_lines:
             out.append(("echo", "info", t("MTG_BANNER_ECHO", n=d.echo_lines), []))
         renamed = next((e for e in reversed(d.events) if e.kind == "title_changed"), None)
@@ -558,6 +564,10 @@ class MeetingPage(QWidget):
             if before and before != after and after == row.title:
                 out.append(("title", "info", t("MTG_BANNER_TITLE", old=before),
                             [(t("MTG_BTN_TITLE_BACK"), lambda: self._answer_title(before)), (t("MTG_BTN_TITLE_KEEP"), lambda: self._answer_title(after))]))
+        names = {s.key: s.name for s in d.speakers}
+        for key, name in list(self._voice_hints.items())[:2]:  # more would hide the transcript; the next one comes after an answer
+            out.append((f"voice_{key}", "info", t("VOICE_HINT", speaker=names.get(key, key), name=name),
+                        [(t("VOICE_YES", name=name), lambda k=key, n=name: self._set_speaker_name(k, n)), (t("VOICE_NO"), lambda k=key: self._refuse_voice(k))]))
         if row.was_recovered:
             ev = next((e for e in d.events if e.kind == "recovered"), None)
             lost = (ev.detail or {}).get("lost_seconds") if ev else None
@@ -710,19 +720,53 @@ class MeetingPage(QWidget):
             return False
         others = [sp.name for sp in self.detail.speakers if sp.id != seg.speaker_id]
         count = sum(1 for s in self._segments if s.speaker_id == seg.speaker_id)
-        dlg = dialogs.RenameSpeakerDialog(self.window(), seg.speaker_name, count, others)
+        voices = self._ctx.services.voices
+        known = [n for n in voices.names() if n not in others] if voices.enabled() else []
+        dlg = dialogs.RenameSpeakerDialog(self.window(), seg.speaker_name, count, others, known)
         if dlg.exec() != QDialog.DialogCode.Accepted or dlg.name == seg.speaker_name:
             return False
+        same = next((sp for sp in self.detail.speakers if sp.id != seg.speaker_id and sp.name.lower() == dlg.name.lower()), None)
+        if same is not None:
+            return self._merge(seg, same, count)
+        return self._set_speaker_name(seg.speaker_key, dlg.name)
+
+    def _merge(self, seg: SegmentRow, into, count: int) -> bool:
+        if not dialogs.ask_text("SPK_MERGE", self.window(), t("SPK_MERGE_TITLE"), name=seg.speaker_name, other=into.name, n=count):
+            return False
+        return self._change_speakers(self._ctx.repo.merge_speakers, seg.speaker_id, into.id)
+
+    def _on_speaker_chosen(self, segment_ids: list[int], speaker) -> None:
+        self._change_speakers(self._ctx.repo.set_lines_speaker, segment_ids, speaker.id if speaker is not None else None)
+
+    def _change_speakers(self, change, *args) -> bool:
         try:
-            self._ctx.repo.rename_speaker(self.meeting_id, seg.speaker_key, dlg.name)
+            change(self.meeting_id, *args)
+        except Exception as e:  # noqa: BLE001
+            log.warning("speakers not changed: %r", e)
+            self._ctx.message.emit(t("ERR_DB_LOCKED"))
+            return False
+        self._ctx.changed()
+        return True
+
+    def _set_speaker_name(self, key: str, name: str) -> bool:
+        """Only this meeting changes; the user's own name for new meetings is in Settings, General."""
+        try:
+            self._ctx.repo.rename_speaker(self.meeting_id, key, name)
+            self._ctx.services.voices.learn(self.meeting_id, key, name)
         except Exception as e:  # noqa: BLE001
             log.warning("speaker not renamed: %r", e)
             self._ctx.message.emit(t("ERR_DB_LOCKED"))
             return False
-        if seg.speaker_key == SPEAKER_ME:
-            pass  # only this meeting changes; the name for new meetings is in Settings, General
         self._ctx.changed()
         return True
+
+    def _refuse_voice(self, key: str) -> None:
+        try:
+            self._ctx.services.voices.refuse(self.meeting_id, key)
+        except Exception as e:  # noqa: BLE001
+            log.warning("answer not saved: %r", e)
+            self._ctx.message.emit(t("ERR_DB_LOCKED"))
+        self._ctx.changed()
 
     def _play_from(self, ms: int) -> None:
         self._user_scrolled_at_ms = -1

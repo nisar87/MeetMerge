@@ -9,6 +9,7 @@ import re
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLineEdit, QSpinBox, QTabBar, QVBoxLayout, QWidget
 
+from ...app import bridge
 from ...contracts.connector import MCP_HTTP_PATH, MCP_TOKEN_URL_PREFIX, SetupGuide
 from ...contracts.settings import SECRET_MCP_HTTP_TOKEN, Settings
 from ...contracts.types import TestResult
@@ -298,13 +299,20 @@ class AssistantsPage(SettingsPage):
     def _new_token(self) -> None:
         if not dialogs.ask_text("AI_TOKEN_NEW_CONFIRM", self.window(), t("AI_CONFIRM_TITLE")):
             return
-        try:
-            self.ctx.services.new_http_token()  # also restarts the web connector, so the old token stops working at once
-        except Exception as e:  # noqa: BLE001
+        self.new_token.setEnabled(False)
+
+        def done(_result=None) -> None:
+            self.new_token.setEnabled(True)
+            self._read_token()
+            self._load_guides()
+
+        def failed(e: BaseException) -> None:
             log.warning("new token failed: %s", type(e).__name__)
             self.ctx.message.emit(t("ERR_UNEXPECTED"))
-        self._read_token()
-        self._load_guides()
+            done()
+
+        # Also restarts the web connector, so the old token stops working at once. That takes some seconds.
+        bridge.run_async(self.ctx.services.new_http_token, done, failed)
 
     def _token_address(self, real: bool) -> str:
         token = self._token if real else "•" * 12

@@ -43,6 +43,9 @@ The app looks for a new version when it starts and every 6 hours. You can switch
 - On your own PC, free and private, with Whisper (`small` by default; you can choose a larger model).
 - Or on a remote GPU with Whisper `large-v3`. This is faster and more accurate, but the audio leaves your PC. Long meetings are sent in parts.
 - Separates the voices of the other people (Speaker 1, Speaker 2 and so on). Rename a speaker once and the whole transcript changes.
+- A line with the wrong speaker can be given to the right one, and two speakers who are one person can be joined.
+- Can remember voices, if you turn it on: when you have named a person, the app suggests that name in later meetings and you confirm. Voices stay on your PC, and you can delete them.
+- Write down names and special words in Settings, Transcription, so they are spelled right.
 - On loudspeakers your microphone also hears the other people. Most of these repeated lines are left out. Headphones still give the best result.
 - If one engine fails, the app tries again and then uses the next one.
 
@@ -73,6 +76,10 @@ An assistant can add tags and notes but cannot remove yours. When it changes a t
 - They leave your PC only when you choose it: the remote GPU, a connected assistant, or text you copy yourself (Copy for AI includes your notes).
 - The app collects no usage data. It contacts GitHub to look for updates, and GitHub or Hugging Face to download the speech models.
 - Tokens are kept in the Windows Credential Manager, not in a file.
+
+## Recycle bin and older versions
+
+A deleted meeting stays in the recycle bin for 30 days and can be brought back. If a new version gives trouble, Settings, About goes back to the version before it. Your meetings stay.
 
 ## Backup
 
@@ -125,8 +132,8 @@ Tests must set `MEETMERGE_HOME` to a folder inside `.tmp/` (the test fixtures do
 **To publish a new version**, change `version` in `pyproject.toml`, run `uv lock`, commit, and push a tag with the same number:
 
 ```powershell
-git tag v0.4.1
-git push origin main v0.4.1
+git tag v0.5.0
+git push origin main v0.5.0
 ```
 
 GitHub then runs the tests and publishes the release. Installed copies show the Update button the next time they look.

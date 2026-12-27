@@ -15,9 +15,11 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QWidget
 from ..app import bridge
 from ..contracts.connector import ExportFormat
 from ..contracts.settings import ENGINE_REMOTE
+from ..contracts.storage import MEETING_LANGUAGE_KEY
 from ..contracts.types import AudioState, JobInfo, JobState, MeetingRow, MeetingStatus
 from . import dialogs, fmt
 from .context import UiContext
+from .recycle_bin import RecycleBinDialog
 from .texts import t
 from .widgets import copy_text
 
@@ -115,6 +117,7 @@ class MeetingActions(QObject):
     def redo(self, row: MeetingRow) -> bool:
         """Transcribe again (3.14). True when a job was queued."""
         settings = self._ctx.settings()
+        settings.transcription.language = self._ctx.repo.get_state(MEETING_LANGUAGE_KEY.format(uid=row.uid)) or settings.transcription.language
         dlg = dialogs.RedoDialog(self._parent, row, settings)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return False
@@ -124,13 +127,10 @@ class MeetingActions(QObject):
         settings = self._ctx.settings()
         if engine == ENGINE_REMOTE and not self.ensure_upload_allowed():
             return False
-        if language != settings.transcription.language:
-            # The queue takes the language from the settings, so the choice is saved as the new default.
-            settings.transcription.language = language
-            try:
-                self._ctx.services.save_settings(settings)
-            except Exception as e:  # noqa: BLE001
-                log.warning("language not saved: %r", e)
+        key = MEETING_LANGUAGE_KEY.format(uid=row.uid)  # for this meeting only; the setting for new meetings stays
+        wanted = "" if language == settings.transcription.language else language
+        if wanted != (self._ctx.repo.get_state(key) or "") and not self._write(self._ctx.repo.set_state, key, wanted):
+            return False
         return self._write(self._ctx.queue.enqueue, row.id, engine=engine, model=model or None)
 
     def ensure_upload_allowed(self) -> bool:
@@ -194,7 +194,7 @@ class MeetingActions(QObject):
                 try:
                     if row.active_job is not None:
                         self._ctx.queue.cancel(row.active_job.id)
-                    self._ctx.repo.delete_meeting(row.id)
+                    self._ctx.repo.bin_meeting(row.id)
                 except Exception as e:  # noqa: BLE001
                     log.warning("delete of meeting %d failed: %r", row.id, e)
                     failed.append(row)
@@ -208,10 +208,13 @@ class MeetingActions(QObject):
             if failed:
                 self._say(t("DEL_ERR", title=failed[0].title))
             else:
-                self._say(t("DEL_DONE", title=rows[0].title))
+                self._say(t("DEL_DONE", title=rows[0].title) if len(rows) == 1 else t("DEL_DONE_MANY", n=len(rows)))
 
         bridge.run_async(work, done, self._unexpected)
         return True
+
+    def open_bin(self) -> None:
+        RecycleBinDialog(self._ctx, self._parent).exec()
 
     def delete_audio(self, row: MeetingRow) -> bool:
         if not dialogs.confirm_delete_audio(self._parent, row):

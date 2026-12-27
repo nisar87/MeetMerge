@@ -136,6 +136,7 @@ class RecorderModel(QObject):
         self.error_while_recording = False
         self.device_notice: tuple[StreamKind, str] | None = None  # info banner for 15 s
         self.lost_streams: set[StreamKind] = set()
+        self.trouble = False  # a part of this recording may be missing
         self.call_devices: dict[StreamKind, tuple[str, str]] = {}  # stream -> (recorded device, Windows device for calls)
         self.paused_long = False
         self.device_names: dict[StreamKind, str] = {}
@@ -167,7 +168,7 @@ class RecorderModel(QObject):
     @property
     def needs_look(self) -> bool:
         """Tray state 'Recording, needs a look': a silence, lost device or disk warning is showing."""
-        return self.state == UI_RECORDING and (bool(self.silent) or bool(self.lost_streams) or self.disk_low_bytes is not None)
+        return self.state == UI_RECORDING and (bool(self.silent) or bool(self.lost_streams) or self.disk_low_bytes is not None or self.trouble)
 
     @property
     def has_error(self) -> bool:
@@ -178,7 +179,7 @@ class RecorderModel(QObject):
         """The UI pressed Start ('starting') or Stop ('saving') and the recorder has not answered yet."""
         self._pending = what
         if what == UI_STARTING:
-            self.error_code, self.disk_stopped, self.elapsed_ms = None, False, 0
+            self.error_code, self.disk_stopped, self.elapsed_ms, self.trouble = None, False, 0, False
             self._set_state(UI_STARTING)
         elif what == UI_SAVING:
             self._set_state(UI_SAVING)
@@ -288,6 +289,10 @@ class RecorderModel(QObject):
             if ev.fatal and ev.code != RecorderErrorCode.DISK_FULL:
                 self.set_error(ev.code, while_recording=self.is_recording)
                 self.notice.emit("problem", ev)
+            elif not ev.fatal and ev.code == RecorderErrorCode.INTERNAL and not self.trouble:
+                self.trouble = True
+                self.notice.emit("trouble", ev)
+                self.changed.emit()
         elif isinstance(ev, RecordingStopped):
             if ev.result.stop_reason == "disk_full":
                 self.disk_stopped = True
